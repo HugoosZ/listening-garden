@@ -1,0 +1,101 @@
+"""Punto de entrada de la CLI local."""
+
+import argparse
+from datetime import date
+import json
+import os
+from pathlib import Path
+import tempfile
+
+import duckdb
+
+from . import profile
+from .importing import SOURCES, ImportError, prepare
+
+
+DEFAULT_DB = Path("data/garden.duckdb")
+
+
+def positive(value: str) -> int:
+    number = int(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("debe ser un entero positivo")
+    return number
+
+
+def write_report(path: Path, report: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as temporary:
+        draft = Path(temporary) / "playlist.json"
+        draft.write_text(json.dumps(report, ensure_ascii=False, default=str, indent=2) + "\n",
+                         encoding="utf-8")
+        # Publicar el archivo completo y proteger cualquier destino existente.
+        draft.chmod(0o600)
+        os.link(draft, path)
+
+
+def parser_for_garden() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="garden", description="Historial musical local")
+    parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="archivo DuckDB")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    ingest = commands.add_parser("prepare", help="importar una entrega completa")
+    ingest.add_argument("--source", choices=SOURCES, required=True)
+    ingest.add_argument("--input", type=Path, required=True)
+    ingest.add_argument("--allow-invalid", action="store_true",
+                        help="activar la entrega aunque se omitan registros inválidos")
+
+    summary = commands.add_parser("profile", help="consultar métricas del historial")
+    summary.add_argument("--top", type=positive, help="incluir este número de favoritos actuales")
+
+    playlist = commands.add_parser("forgotten", help="generar una lista histórica")
+    playlist.add_argument("--from-year", type=positive, required=True)
+    playlist.add_argument("--to-year", type=positive, required=True)
+    playlist.add_argument("--min-days", type=positive, default=3)
+    playlist.add_argument("--forgotten-days", type=positive, default=365)
+    playlist.add_argument("--artist-days", type=positive, default=90)
+    playlist.add_argument("--limit", type=positive, default=30)
+    playlist.add_argument("--output", type=Path, required=True, help="archivo JSON nuevo")
+
+    for query in (summary, playlist):
+        query.add_argument("--as-of", type=date.fromisoformat, help="fecha de corte, AAAA-MM-DD")
+        query.add_argument("--min-play-ms", type=positive, default=profile.MIN_PLAY_MS)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = parser_for_garden()
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "prepare":
+            result = prepare(args.db, args.source, args.input, allow_invalid=args.allow_invalid)
+        else:
+            if not args.db.is_file():
+                raise ValueError("Importa un historial con garden prepare antes de consultar.")
+            with duckdb.connect(str(args.db), read_only=True) as db:
+                if args.command == "profile":
+                    result = profile.summarize(db, args.as_of, args.min_play_ms, args.top or 0)
+                else:
+                    playlist = profile.forgotten(
+                        db, from_year=args.from_year, to_year=args.to_year, as_of=args.as_of,
+                        min_ms=args.min_play_ms, min_days=args.min_days,
+                        forgotten_days=args.forgotten_days, artist_days=args.artist_days,
+                        limit=args.limit,
+                    )
+                    write_report(args.output, playlist)
+                    result = {
+                        "as_of": playlist["as_of"],
+                        "candidate_count": playlist["candidate_count"],
+                        "requested": playlist["requested"],
+                        "selected": len(playlist["tracks"]),
+                        "output": str(args.output),
+                    }
+    except (ImportError, ValueError) as error:
+        parser.exit(1, f"garden: {error}\n")
+    except FileExistsError:
+        parser.exit(1, "garden: el archivo de salida ya existe. Elige otro nombre.\n")
+    except (OSError, OverflowError, duckdb.Error):
+        parser.exit(1, "garden: no se pudo completar la operación. Revisa rutas, permisos y la base.\n")
+
+    print(json.dumps(result, ensure_ascii=False, default=str, indent=2))
+    return 0

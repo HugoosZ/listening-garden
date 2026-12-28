@@ -2,7 +2,7 @@
 
 **Objetivo.** Convertir las exportaciones personales de escucha en playlists que cada persona pueda explicar, ajustar y llevar a su servicio de música. El primer caso de uso es recuperar música propia y dosificar los descubrimientos. La preparación corre localmente, una vez por entrega de datos. Cada pedido reutiliza el perfil.
 
-**Estado del proyecto.** Diseño y exploración de una exportación de Spotify. Los comandos, las tablas y los archivos derivados de esta guía son propuestas. Los ejemplos son ficticios. Las casillas distinguen las comprobaciones realizadas de las funciones pendientes.
+**Estado del proyecto.** La importación de Spotify, el perfil y la lista histórica están implementados y validados. El [README](README.md) documenta los comandos disponibles. Los ejemplos del roadmap son ficticios y las casillas distinguen lo comprobado de las funciones pendientes.
 
 ## 1. Qué debería poder pedir una persona
 
@@ -76,7 +76,7 @@ Registrar origen, versión del importador y huella del archivo. Reimportar la mi
 
 ### Paso B · Separar lo ocurrido de la identidad musical
 
-Una base local propuesta, `data/garden.duckdb`, contiene varias tablas relacionadas. Cada fila de `plays` describe una escucha. Aquí se muestra una selección de columnas. La fecha se abrevia para facilitar la lectura.
+La base local `data/garden.duckdb` contiene varias tablas relacionadas. Cada fila de `plays` describe una escucha. Aquí se muestra una selección de columnas. La fecha se abrevia para facilitar la lectura.
 
 | Evento | Fecha UTC | Grabación | Segundos escuchados | Inicio | Fin |
 |---|---|---|---:|---|---|
@@ -98,7 +98,7 @@ Una nueva escucha de T1 agrega un evento. Una coincidencia verificada de Apple a
 
 ### Paso C · Construir las métricas personales
 
-`track_stats` resume los eventos de cada grabación para un perfil, período y fecha de corte. `artist_stats` hace lo propio por artista. Para consultas arbitrarias se puede volver a calcular desde `plays`. En el ejemplo el corte es el 1 de enero de 2026 y se toma una escucha de al menos 30 segundos como señal exploratoria.
+Las consultas `track_stats` y `artist_stats` calculan las métricas desde `plays` para cada fecha de corte. En el ejemplo el corte es el 1 de enero de 2026 y se toma una escucha de al menos 30 segundos como señal exploratoria.
 
 | Grabación | Eventos | Días con escucha ≥30 s | Segundos totales | Última escucha ≥30 s |
 |---|---:|---:|---:|---|
@@ -287,11 +287,17 @@ Pedido de entrada una vez implementado el flujo:
 
 El modelo principal se elige en el cliente. Las instrucciones del repositorio guían la conversación y no garantizan cambios de modelo ni creación de chats independientes. En clientes compatibles, la delegación explícita a subagentes con perfiles propios es una mejora opcional. Medir su costo frente al flujo de un único agente y evitar que dos agentes publiquen la misma lista. [Modelos](https://learn.chatgpt.com/docs/models) · [Subagentes](https://learn.chatgpt.com/docs/agent-configuration/subagents)
 
-Ejemplo de interfaz futura. Estos comandos todavía no están implementados.
+Comandos disponibles para la preparación y la lista histórica.
 
 ```sh
 garden prepare --source spotify --input "data/Spotify Extended Streaming History"
-garden profile --summary
+garden profile
+garden forgotten --from-year 2018 --to-year 2021 --output data/playlists/favoritas.json
+```
+
+Ejemplos para hitos posteriores.
+
+```sh
 garden generate --recipe data/requests/diez-estilos.yaml
 garden status
 garden resume --run demo-01
@@ -335,8 +341,8 @@ En una etapa posterior cruzar solo pistas publicadas con escuchas posteriores a 
 | Estado | Hito | Se considera terminado cuando… |
 |---|---|---|
 | [x] | 0. Inspección inicial de Spotify | Se revisaron estructura, cobertura temporal, señales problemáticas y densidad. Se probaron referencias preliminares en memoria. |
-| [ ] | 1. Importación local | Un comando importa la carpeta actual, concilia totales por tipo, excluye campos sensibles y una segunda ejecución no duplica escuchas. Hay ejemplos sintéticos de prueba. |
-| [ ] | 2. Perfil y primera lista histórica | La consulta de favoritas olvidadas devuelve grabaciones con razones comprobables. Se pueden contrastar casos de racha, persistencia y exposición breve. |
+| [x] | 1. Importación local | `garden prepare` concilia totales por tipo y omite campos de conexión. La reimportación real coincidió con la primera carga y las huellas de los archivos originales coincidieron antes y después. Las pruebas sintéticas cubren solapamiento, multiplicidad y entrega corrupta. |
+| [x] | 2. Perfil y primera lista histórica | `garden profile` distingue rachas, persistencia y exposición breve. `garden forgotten` produjo una lista de 30 pistas y se comprobó cada motivo contra los eventos importados. Las pruebas sintéticas cubren los patrones, las fechas de corte y la actividad de otra grabación del mismo artista. |
 | [ ] | 3. Evaluación reproducible | Un comando reproduce las pruebas A y B por corte y conserva un informe privado. Se elige el método inicial con evidencia y se registra la decisión. |
 | [ ] | 4. Enriquecimiento y descubrimiento | Una consulta recupera metadatos con procedencia, reutiliza caché y arma candidatas nuevas verificables. Se mide la cobertura por estilo. |
 | [ ] | 5. Generación de lotes | Una receta genera varias listas con cupos exactos o explica faltantes. Comparar lotes de 3 y 10, orden inverso, calidad de la peor lista y repeticiones permitidas frente a exclusividad estricta. Validar por código. |
@@ -345,7 +351,15 @@ En una etapa posterior cruzar solo pistas publicadas con escuchas posteriores a 
 | [ ] | 8. Otras fuentes y portabilidad | Con una exportación de Apple Music se valida su esquema, se incorporan eventos y se resuelven coincidencias entre servicios. Otra persona puede repetir el flujo con sus propios datos. |
 | [ ] | 9. Mejora basada en evidencia | Se comparan resultados posteriores, grupos, embeddings y sustituciones opcionales. Se incorporan únicamente mejoras justificadas para el perfil y la tarea. |
 
-**Orden flexible.** El adaptador de Apple puede adelantarse en cuanto haya una muestra. La memoria de publicación se captura en el hito 7, aunque su análisis espere al 9. El primer resultado útil llega en el hito 2, sin depender de un catálogo externo.
+**Orden flexible.** El adaptador de Apple puede adelantarse en cuanto haya una muestra. La memoria de publicación se captura en el hito 7, aunque su análisis espere al 9.
+
+### Evidencia de cierre de los hitos 1 y 2
+
+- El 28 de diciembre de 2026 se ejecutó la CLI con Python 3.14 y DuckDB 2.0.1. La validación leyó la entrega real dos veces, verificó la conciliación por tipo y el manifiesto SHA-256 y comparó los perfiles de ambas cargas. El informe `data/validacion-hitos-1-2.json` y la lista resultante quedaron bajo `data/`, excluida de Git.
+- La primera selección histórica usa 2018–2021 y un corte que coincide con el último día disponible en la exportación. Para cada pista se recalcularon sus días en el período, su última escucha significativa y la actividad reciente de otra pista del artista. Las pruebas versionadas generan su propia exportación sintética.
+- La importación reemplaza en una transacción la entrega activa de la fuente seleccionada. Cada archivo aporta un conteo de ocurrencias por ID, instante UTC y milisegundos. En caso de solapamiento se conserva la mayor multiplicidad observada en un solo archivo. El ID inicial distingue las pistas por fuente. La tabla `recording_ids` permite asociar equivalencias verificadas en un hito posterior.
+- Las consultas usan días UTC y el último día importado como corte predeterminado. La actividad de un artista se aproxima por el nombre de artista de álbum disponible al corte. La selección ordena por días históricos, cantidad de escuchas significativas y antigüedad de la última escucha. Los umbrales son configurables.
+- La revisión de QA añadió dos reglas. Una entrega con filas inválidas conserva el historial activo salvo autorización explícita con `--allow-invalid`. La etiqueta `persistent` exige escuchas significativas en dos o más años calendario y al menos 30 días entre la primera y la última.
 
 ## 10. Registro de decisiones
 
@@ -358,5 +372,6 @@ En una etapa posterior cruzar solo pistas publicadas con escuchas posteriores a 
 | Curaduría por lotes | Un reparto secuencial puede agotar las opciones de los últimos estilos. | Compartir referencias, puntuar por estilo y repartir IDs en conjunto. Probar repeticiones limitadas y medir el efecto. |
 | Publicación | Un envío aceptado puede quedar incompleto. | Leer de vuelta, conciliar por destino y mostrar solo excepciones. Guardar memoria desde el primer envío. |
 | Modelo de ejecución | Se busca una experiencia sencilla para uso personal. | Una conversación por defecto. Evaluar API de IA por autonomía, aplicación web o volumen demostrado. |
+| Hitos 1 y 2 | Reimportación y motivos comprobados con la exportación local. | Persistir eventos y un manifiesto de archivos de origen. Calcular las métricas al consultar para permitir cortes reproducibles. La equivalencia entre servicios queda en el hito 8. |
 
 Al cerrar cada hito, actualizar su estado y añadir una fila con fecha, decisión, evidencia, restricciones pendientes y referencia al cambio. Conservar mediciones, ejemplos personales y reportes de cada ejecución bajo `data/`. El roadmap documenta el comportamiento compartido del proyecto.

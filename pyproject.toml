@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=70"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "listening-garden"
+version = "0.1.0"
+description = "Perfil local de escucha a partir de exportaciones personales"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["duckdb>=1.4,<3"]
+
+[project.scripts]
+garden = "listening_garden.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
