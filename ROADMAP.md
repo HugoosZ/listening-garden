@@ -1,0 +1,362 @@
+# Listening Garden · Hoja de ruta
+
+**Objetivo.** Convertir las exportaciones personales de escucha en playlists que cada persona pueda explicar, ajustar y llevar a su servicio de música. El primer caso de uso es recuperar música propia y dosificar los descubrimientos. La preparación corre localmente, una vez por entrega de datos. Cada pedido reutiliza el perfil.
+
+**Estado del proyecto.** Diseño y exploración de una exportación de Spotify. Los comandos, las tablas y los archivos derivados de esta guía son propuestas. Los ejemplos son ficticios. Las casillas distinguen las comprobaciones realizadas de las funciones pendientes.
+
+## 1. Qué debería poder pedir una persona
+
+> Recupera canciones que escuchaba mucho entre 2018 y 2021, que llevo al menos un año sin escuchar y cuyos artistas todavía escucho. Muéstrame por qué las elegiste.
+
+> Propón diez estilos de mi historial o déjame elegirlos. Arma una lista de 30 canciones por estilo, con tres descubrimientos por lista, sin repetir grabaciones entre listas. Quiero escucharlas en Apple Music.
+
+> Hoy quiero solo música que no aparezca en mi historial. Usa como referencia tres canciones que me gustan y evita los artistas que escuché demasiado este mes.
+
+El primer pedido es la prueba de extremo a extremo más pequeña. El segundo comprueba la cobertura de géneros, la novedad y la asignación conjunta. El tercero exige conseguir candidatos externos. Preguntar si «géneros nuevos» significa **listas nuevas de géneros conocidos** o **explorar géneros desconocidos** cuando la intención sea ambigua.
+
+## 2. Decisiones de arquitectura
+
+| Área | Decisión inicial | Cuándo reconsiderarla |
+|---|---|---|
+| Ejecución | Python coordina una CLI local. DuckDB guarda tablas y ejecuta SQL. | Separar servicios solo si aparecen usuarios concurrentes o sincronización permanente. |
+| Recomendación | Empezar con recurrencia por día y antigüedad. Comparar una variante que use vecindad entre canciones. | Promover un método más complejo si mejora el resultado para el objetivo elegido. |
+| Curaduría | Codex o Claude Code interpreta el pedido, consulta resúmenes, propone estilos, revisa casos ambiguos y ordena la lista. | Evaluar una API de LLM si hace falta operación desatendida o si el volumen medido justifica el costo. |
+| Datos externos | Consultar metadatos por demanda, conservar procedencia y reutilizar resultados. | Incorporar otro proveedor si la cobertura es insuficiente o se necesita mayor diversidad. |
+| Publicación | Generar primero una lista portable. Resolver cada grabación en el destino y territorio del usuario. | Incorporar adaptadores según las vías de acceso disponibles. |
+| Extensibilidad | Un adaptador por formato de entrada y otro por destino. | Verificar cada formato con una muestra antes de declarar compatibilidad. |
+
+**Qué hace cada herramienta.** DuckDB es un motor analítico que corre dentro del proceso de Python y puede persistir la base en un archivo. Permite preguntar con SQL cuántos días escuchaste cada canción sin levantar un servidor. Parquet es un formato de archivos por columnas, comprimible y fácil de intercambiar. Sería útil para exportar una tabla o compartirla entre herramientas locales. Polars permite transformar tablas desde Python usando DataFrames. Para la primera versión alcanza con Python y DuckDB. Agregar Parquet, Polars, NumPy o bibliotecas de ML cuando una operación concreta los justifique. [DuckDB](https://duckdb.org/docs/stable/clients/python/overview) · [Parquet](https://parquet.apache.org/) · [Polars](https://docs.pola.rs/)
+
+## 3. Recorrido de los datos
+
+```mermaid
+flowchart TD
+    A[Exportaciones personales] --> B[Importadores]
+    B --> C[Eventos de escucha]
+    B --> D[Grabaciones e identificadores]
+    C --> E[Métricas por período y sesiones]
+    D --> E
+    D --> F[Etiquetas con procedencia]
+    E --> G[Perfil y candidatos conocidos]
+    F --> G
+    H[Fuentes de descubrimiento] --> I[Candidatos externos verificados]
+    G --> J[Selección conjunta según el pedido]
+    I --> J
+    K[Pedido en lenguaje natural o YAML] --> J
+    J --> L[Lista portable y motivos]
+    L --> M[Resolución por destino y territorio]
+    M --> N[Publicación e informe]
+    N --> O[Memoria local para la próxima importación]
+```
+
+### Paso A · Preservar la fuente
+
+Leer los archivos en su ubicación original bajo `data/`. El importador no mueve, edita ni agrega campos a los JSON. Mantener la base, la caché, los resultados y los estados de ejecución dentro de `data/`, excluida de Git. Versionar únicamente código, ejemplos sintéticos, reglas y documentación.
+
+En la exportación extendida de Spotify inspeccionada, cada JSON es un arreglo de objetos. Los archivos de audio y video comparten esquema. El sufijo del archivo no identifica un trimestre. Usar `ts` para calcular cobertura. En Spotify representa **el final** del evento en UTC. Hay episodios en los archivos de audio y referencias de pista en los de video. Clasificar medio y tipo de contenido por separado. La primera versión usa pistas de audio y contabiliza aparte video, episodios y eventos sin identificar. [Campos de Spotify](https://support.spotify.com/au/article/understanding-your-data/)
+
+Ejemplo reducido y ficticio de un objeto de entrada. En la exportación real hay otros campos, entre ellos información de conexión que no hace falta importar.
+
+```json
+{
+  "ts": "2020-08-10T19:03:00Z",
+  "ms_played": 180000,
+  "master_metadata_track_name": "Jardín de agosto",
+  "master_metadata_album_artist_name": "Mar de Papel",
+  "master_metadata_album_album_name": "Patio",
+  "spotify_track_uri": "spotify:track:ejemploA",
+  "reason_start": "clickrow",
+  "reason_end": "trackdone",
+  "skipped": false,
+  "shuffle": false
+}
+```
+
+Registrar origen, versión del importador y huella del archivo. Reimportar la misma entrega debe producir los mismos conteos. Ante archivos que se solapan, comparar las ocurrencias de eventos equivalentes y conservar la multiplicidad legítima. Una marca temporal sola puede repetirse. Conciliar registros leídos, importados, excluidos y dudosos antes de sustituir la versión activa.
+
+### Paso B · Separar lo ocurrido de la identidad musical
+
+Una base local propuesta, `data/garden.duckdb`, contiene varias tablas relacionadas. Cada fila de `plays` describe una escucha. Aquí se muestra una selección de columnas. La fecha se abrevia para facilitar la lectura.
+
+| Evento | Fecha UTC | Grabación | Segundos escuchados | Inicio | Fin |
+|---|---|---|---:|---|---|
+| E1 | 2020-08-10 | T1 | 180 | clickrow | trackdone |
+| E2 | 2020-08-10 | T2 | 8 | trackdone | fwdbtn |
+| E3 | 2020-09-14 | T1 | 174 | clickrow | trackdone |
+| E4 | 2021-02-02 | T1 | 169 | clickrow | trackdone |
+| E5 | 2025-12-08 | T3 | 202 | clickrow | trackdone |
+
+El catálogo `recordings` guarda una fila por grabación identificada. `recording_ids` permite que distintos identificadores apunten a esa misma fila. La tabla combina ambas vistas para ilustrarlo.
+
+| Grabación | Título | Artista | Identificadores de ejemplo |
+|---|---|---|---|
+| T1 | Jardín de agosto | Mar de Papel | Spotify A, más adelante Apple X si se verifica |
+| T2 | Andén | Río Sur | Spotify B |
+| T3 | Diciembre | Mar de Papel | Spotify C |
+
+Una nueva escucha de T1 agrega un evento. Una coincidencia verificada de Apple agrega un identificador. Una versión en vivo conserva su propia grabación. Preferir ID de la plataforma y luego ISRC compatible. Sin identificador compartido, contrastar título, artistas, versión, álbum y duración si existe. Dejar coincidencias ambiguas pendientes. Registrar disponibilidad por servicio, territorio y fecha en una tabla separada. Conservar también las grabaciones retiradas.
+
+### Paso C · Construir las métricas personales
+
+`track_stats` resume los eventos de cada grabación para un perfil, período y fecha de corte. `artist_stats` hace lo propio por artista. Para consultas arbitrarias se puede volver a calcular desde `plays`. En el ejemplo el corte es el 1 de enero de 2026 y se toma una escucha de al menos 30 segundos como señal exploratoria.
+
+| Grabación | Eventos | Días con escucha ≥30 s | Segundos totales | Última escucha ≥30 s |
+|---|---:|---:|---:|---|
+| T1 | 3 | 3 | 523 | 2021-02-02 |
+| T2 | 1 | 0 | 8 | Desconocida |
+| T3 | 1 | 1 | 202 | 2025-12-08 |
+
+Si se pide «olvidadas de artistas que aún escucho», T1 cumple tres criterios de ejemplo. Aparece en tres días del período 2018–2021, lleva más de doce meses sin una escucha significativa y su artista reaparece en los últimos 90 días gracias a T3. El agente puede explicar la selección con esos hechos. T2 queda registrada como exposición breve con evidencia insuficiente para inferir gusto o rechazo.
+
+### Paso D · Enriquecer solo lo que aporta al pedido
+
+Guardar en `tags` una fila por atributo, entidad y fuente. Por ejemplo, T1 puede tener la etiqueta de género «indie pop» de una fuente comunitaria y la etiqueta de ambiente «nostálgica» sugerida por el agente. Registrar si la etiqueta corresponde al artista, álbum o grabación, su confianza, fecha y procedencia. Una etiqueta de artista solo orienta la clasificación de sus canciones.
+
+### Paso E · Generar, resolver y registrar
+
+El pedido anterior produce una lista portable. El ejemplo muestra una sola selección del lote.
+
+```json
+{
+  "run_id": "demo-01",
+  "playlist_id": "lista-01",
+  "name": "[LG] Volver al patio",
+  "tracks": [
+    {
+      "position": 1,
+      "recording_id": "T1",
+      "title": "Jardín de agosto",
+      "artist": "Mar de Papel",
+      "version": "estudio",
+      "novelty_at_selection": "rediscovery",
+      "reason": "Tres días de escucha en 2020–2021 y otra canción del artista escuchada en diciembre de 2025."
+    }
+  ]
+}
+```
+
+Si Apple reconoce T1 como X y Spotify ya retiró A, la misma propuesta da dos informes diferentes. Apple puede añadir X. Spotify intenta encontrar otra edición de la misma grabación y, si no la encuentra, omite T1 con el motivo. Si toda la lista queda vacía, evitar crearla. La decisión de omitir afecta solo a esa publicación.
+
+## 4. Cómo estimar preferencias
+
+Las métricas son evidencia. Las etiquetas «favorita», «obsesión temporal» o «posible saturación» son hipótesis que se pueden contrastar. Cada resultado debe mostrar qué señales lo sustentan, cuántas observaciones hay y qué datos faltan.
+
+| Señal | Cómo interpretarla | Precaución |
+|---|---|---|
+| Eventos, tiempo y días distintos | Separar intensidad de recurrencia. | Una tarde en bucle puede dominar el conteo bruto. |
+| Meses, años y concentración temporal | Distinguir una racha de un favorito persistente. | Ajustar por la antigüedad y los meses con cobertura. |
+| Última escucha y retornos tras pausas | Encontrar redescubrimientos. | Una migración de servicio puede parecer abandono. |
+| Inicio, fin, salto y reproducción aleatoria | Estimar selección voluntaria o descarte. | Evaluar por fuente y período. Avanzar de pista no equivale necesariamente a rechazo. |
+| Duración y finalización | Distinguir exposiciones breves y escuchas prolongadas. | El historial revisado trae tiempo escuchado, pero carece de duración total. Sin duración fiable, dejar la proporción desconocida. |
+| Frecuencia reciente y cambios en el tiempo | Detectar rotación intensa o posible desgaste. | No penalizar automáticamente una favorita en rotación. |
+
+**Calidad.** En la muestra inicial, el indicador de salto cambia de comportamiento entre años, aunque existen finales por avance en ambos períodos. Antes de usarlo, perfilar por año la proporción de valores verdaderos, nulos, avances y escuchas cortas. Si una señal es poco fiable, excluirla de la puntuación de ese período. Conservar los valores originales necesarios para revisar la decisión. Al añadir otro servicio, mantener fecha UTC, zona de análisis configurable y campos desconocidos explícitos.
+
+**Primera referencia para gusto actual.** Contar un voto por día con al menos una escucha de 30 segundos o más. Cada día aporta `2^(-antigüedad_en_días / 180)`. Hoy vale 1, hace seis meses aproximadamente 0,5. La exploración inicial favoreció este criterio frente al conteo bruto para predecir recurrencia. Tanto el umbral como la semivida son hipótesis. Evaluar también canciones cortas terminadas y otras ventanas. Para nostalgia, calcular recurrencia dentro de la época solicitada y aplicar por separado el filtro de ausencia reciente.
+
+### Cuándo usar vectores y grupos
+
+1. **Comportamiento.** De los eventos salen sesiones. Cada canción conocida puede representarse por las sesiones en que aparece. Dos canciones que coinciden repetidamente tienen una relación personal. Para el primer experimento, cortar tras 30 minutos entre finales de escuchas elegibles, mirar las tres posiciones vecinas anteriores, ignorar pares del mismo artista y contar cada par una vez por sesión. Dividir las coincidencias por la raíz del producto de los conteos de sesiones de ambas canciones. Probar un mínimo de tres sesiones compartidas. Es una similitud local normalizada, con vecindad más estricta que el coseno de sesiones completas.
+2. **Contenido.** Los vectores de géneros, etiquetas o descripciones se calculan una vez por grabación relevante, también para candidatas nuevas. Compararlos con varios favoritos de referencia permite puntuar canciones sin historial propio. Empezar con etiquetas ponderadas. Evaluar embeddings si mejoran la cobertura o coherencia musical.
+3. **Grupos de gusto.** Son opcionales. El número de playlists lo decide la persona. El número de grupos internos depende de los datos. Una grabación puede corresponder a varios géneros y un grupo puede sustentar varias listas.
+
+**Selección automática propuesta.** Empezar con la referencia por días. Si hay suficiente historial, evaluar la variante con vecinos y respaldo por recurrencia. La exploración inicial tuvo resultados mixtos según el año. Si una canción no tiene vecinos fiables, usar la referencia o el contenido disponible. Para usuarios con poco historial, pedir canciones de referencia y aprovechar etiquetas. El gusto musical define los candidatos. La densidad de datos, la tarea y las pruebas de cada perfil determinan el método.
+
+En `strategy: auto` el agente puede elegir el método y los parámetros a partir de la tarea y de las evaluaciones disponibles para esa versión del perfil. Reutilizar las pruebas mientras los insumos sean los mismos. Guardar en la receta resuelta el método efectivo, los parámetros, el motivo y las métricas que lo respaldan. Si falta evidencia, explicitar la referencia elegida. El usuario puede fijar valores en YAML. Esta elección es independiente del modelo de lenguaje de la conversación.
+
+Si se incorpora agrupamiento, probar varios valores de `k` dentro de un rango viable para el perfil. Evaluar estabilidad al repetir el ajuste con distintas muestras de sesiones, separación, tamaño y variedad de artistas de cada grupo, cobertura y utilidad posterior de las listas. Preferir la solución más simple entre las de rendimiento similar. Permitir que el agente nombre, explique o proponga fusionar grupos. Un valor manual sirve para experimentar. Si no hay una partición estable, ofrecer búsquedas por etiquetas o canciones de referencia.
+
+## 5. Descubrimiento y catálogos
+
+Hay tres responsabilidades independientes. **Importar** una escucha histórica, **encontrar** música candidata y **comprobar** si se puede reproducir en la cuenta de destino. Spotify puede ser el origen y Apple Music el destino sin que el catálogo de Spotify filtre lo que existe en Apple.
+
+| Fuente | Papel propuesto | Acceso y límites |
+|---|---|---|
+| Historial personal | Exposiciones, recurrencia, sesiones y gustos | Lectura local. Mantener cada perfil aislado. |
+| MusicBrainz | Identificar grabaciones, discografías, géneros y relaciones | Consultas públicas sin clave para este uso. Identificar el cliente, respetar límites y guardar caché. [API](https://musicbrainz.org/doc/MusicBrainz_API) · [Límites](https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting) |
+| Last.fm | Encontrar canciones similares a partir de patrones de escucha de su comunidad y consultar etiquetas populares | Integración opcional con clave propia de Last.fm. Una etiqueta popular no demuestra preferencia personal. [Similares](https://www.last.fm/api/show/track.getSimilar) · [Etiquetas](https://www.last.fm/api/show/track.getTopTags) |
+| ListenBrainz | Buscar grabaciones de un artista de referencia y de artistas similares mediante LB Radio | Usar el identificador MusicBrainz del artista. Probar cobertura y límites del servicio antes de elegirlo por defecto. [LB Radio](https://listenbrainz.readthedocs.io/en/latest/users/api/core.html) |
+| Agente | Interpretar el pedido, clasificar casos dudosos con evidencia y proponer candidatos | Guardar inferencias aparte. Verificar título, artista y versión. Evitar inventar atributos acústicos. |
+| Apple Music | Buscar coincidencias por territorio y publicar cuando esté autorizado | Ofrece búsquedas por ISRC y también exportaciones masivas para miembros de programas de desarrolladores. [ISRC](https://developer.apple.com/documentation/applemusicapi/get-multiple-catalog-songs-by-isrc) · [Apple Music Feed](https://developer.apple.com/help/account/service-configurations/apple-music-feed/) |
+| Spotify | Resolver coincidencias en el mercado de destino y publicar con autorización | Una grabación puede tener varias ediciones. Revisar las condiciones de cada integración, especialmente las restricciones de análisis e IA sobre contenido de su plataforma. [Disponibilidad](https://developer.spotify.com/business/documentation/web-api/concepts/track-relinking) · [Política](https://developer.spotify.com/policy) |
+
+**Estrategia de costo.** Preparar las métricas de todo el historial local. Para perfilar géneros, priorizar artistas recurrentes y una muestra por época, incluyendo gustos antiguos. Afinar por canción cuando el pedido o una ambigüedad lo exijan. Para descubrir música, partir de varios favoritos representativos, consultar discografías, relaciones y canciones similares, y reunir candidatos hasta cubrir cada cupo o agotar el presupuesto. Deduplicar, verificar y guardar caché por entidad, proveedor y versión. No hace falta una descarga mundial ni enviar cada reproducción a un LLM.
+
+### Alcance del enriquecimiento
+
+| Momento | Qué se procesa | Cuándo parar |
+|---|---|---|
+| Importación local | Todos los eventos y los identificadores personales. Construir catálogo, relaciones y métricas con los campos disponibles. | Al conciliar los eventos y registrar los casos dudosos. |
+| Perfil inicial | Priorizar artistas de grabaciones escuchadas al menos 30 s en tres o más días distintos y añadir muestras de cada época. | Al obtener una primera distribución de estilos y medir qué proporción queda sin clasificar. El umbral es una prioridad configurable. |
+| Pedido concreto | Completar las fichas relevantes, incluidas pistas menos frecuentes. Comprobar la versión y las etiquetas de canción si el artista mezcla estilos. | Al disponer de candidatos suficientes y reservas para validar la selección, o alcanzar el presupuesto de consultas. |
+| Descubrimiento | Añadir solo candidatos externos relacionados con el pedido. Mantenerlos separados de las escuchas propias. | Al cubrir el cupo y las reservas o explicar el déficit. |
+
+Los temas recurrentes son una cola de prioridad. No se exige clasificar esa cola completa antes de generar la primera lista ni recorrer automáticamente todo el resto después. Una petición de favoritas olvidadas puede resolverse solo con fechas y recurrencia. Medir la cobertura por grabaciones, días de escucha y época para detectar sesgos hacia los artistas frecuentes.
+
+**Ejemplo de R&B/soul y pop.** Para un pedido de 30 pistas con 20 % de novedad, buscar 24 conocidas y seis sin registro. Elegir inicialmente de tres a cinco referencias por estilo, procurando cubrir distintos artistas y épocas. Consultar canciones relacionadas mediante Last.fm si se dispone de acceso, o buscar artistas y discografías con MusicBrainz y LB Radio de ListenBrainz. Esta segunda vía parte del artista y necesita un filtro posterior por estilo. Excluir coincidencias con el historial del cupo nuevo. Puntuar cada descubrimiento contra las referencias, verificar su identidad y conservar el motivo. Las referencias se pueden reutilizar aunque no entren en la selección final.
+
+**Clasificación de novedad.** Separar «registrada», «solo exposición breve», «conocida», «olvidada», «sin registro de este artista conocido» y «sin registro de un artista nuevo». La etiqueta de novedad se calcula sobre todas las fuentes importadas a la fecha de corte, incluyendo exposiciones breves para el modo estricto. Una versión remasterizada requiere comprobar si se trata de la misma grabación. Documentar la cobertura de las fuentes. «Sin registro» no garantiza que la persona jamás haya oído la canción.
+
+## 6. Un pedido, varias listas
+
+El agente convierte la conversación en una receta revisable. Los valores siguientes son propuestas para el piloto. Guardar parámetros musicales en YAML, preferencias del usuario en su perfil privado y credenciales fuera del repositorio. La prioridad es pedido explícito, perfil personal y valores predeterminados del proyecto, en ese orden.
+
+```yaml
+request:
+  playlist_count: 10
+  tracks_per_playlist: 30
+  genres: auto
+  moods: []
+  novelty_ratio: 0.10
+  reference_period: all
+  avoid_overplayed: true
+  allow_new_artists: true
+  allow_adjacent_genres: true
+  sequencing: gradual
+limits:
+  max_tracks_per_artist_per_list: 2
+  max_tracks_per_album_per_list: 2
+  max_tracks_per_artist_in_batch: 6
+  max_lists_per_recording: 2
+  prefer_unique_recordings: true
+engine:
+  strategy: auto
+  clusters: auto
+  seed: 42
+publication:
+  destination: apple_music
+  on_unavailable: skip
+```
+
+Modos iniciales de novedad sugeridos para el pedido. Biblioteca 0 %, familiar 10 %, equilibrado 30 %, exploración 70 % y descubrimiento 100 %. Permitir cualquier proporción intermedia y controlar por separado artistas nuevos y distancia al estilo habitual.
+
+### Cómo proteger la calidad de todas las listas
+
+Separar tres tareas. El agente trabaja con un resumen y una selección corta por estilo. El motor asigna IDs entre todas las listas usando las puntuaciones de cada una. El agente puede afinar la secuencia por lista y el código vuelve a validar el lote. Evitar enviar todas las candidatas de diez listas en un único prompt.
+
+Las referencias musicales se comparten libremente. Dentro de una playlist evitar siempre duplicados. Entre listas distintas, preferir una sola aparición y penalizar la segunda. El máximo de dos en el YAML es un valor de prueba. Si el usuario pide exclusividad, fijar `max_lists_per_recording: 1`. No relajar un límite explícito sin consultarlo.
+
+1. **Estimar viabilidad.** Contar candidatos por género, novedad y artista tras aplicar las exclusiones. Con diez listas de 30 al 10 % se necesitan 270 conocidas y 30 nuevas distintas si se prohíben repeticiones. Para porcentajes fraccionarios, redondear el total del lote y distribuir el resto entre listas. Así, 15 % de 300 equivale a 45 descubrimientos, cinco listas con cuatro y cinco con cinco.
+2. **Puntuar por lista.** Combinar afinidad personal, adecuación al estilo y señales de los temas de referencia. Mantener por separado el puntaje de una pista conocida y el de una inédita. Penalizar saturación y concentración de artistas solo donde corresponda.
+3. **Asignar en conjunto.** Crear un contador de usos por grabación, artista y álbum. Atender primero los cupos con menos opciones y repartir en rondas. Si una grabación encaja en varias listas, reservarla para donde haya menos sustitutos. Intentar intercambios antes de declarar un faltante. Si la heurística deja huecos evitables, evaluar un optimizador de restricciones.
+4. **Validar el lote.** Los límites duros y las exclusiones se comprueban por código. La coherencia, variedad de épocas y progresión son preferencias ajustables. Si solo hay 19 conocidas para un cupo de 27, mostrar el déficit y ofrecer acortar la lista, ampliar el género o sumar descubrimientos. El agente debe consultar antes de cambiar el pedido. Distinguir falta de candidatos de un fallo del algoritmo de asignación.
+5. **Resolver en destino.** Informar coincidencias exactas, equivalentes confirmadas, ambiguas, ausentes y errores temporales. En la primera versión se omiten las ausentes o ambiguas y se reportan las proporciones finales. Reintentar errores transitorios con límite. En una etapa posterior, ofrecer reemplazos del mismo tipo y volver a validar todo el lote.
+
+Al repetir una publicación, consultar primero el ID remoto y el progreso guardado. Si una escritura quedó en estado incierto, reconciliar la lista remota antes de volver a enviar pistas. Verificar orden, cantidad y duplicados cuando el destino lo permita.
+
+**Comprobar la calidad con 3 y 10 listas.** Generar primero la mejor selección independiente de cada estilo respetando los límites internos. Comparar la puntuación de cada lista conjunta con su propia referencia independiente. Si los puntajes son positivos, medir la proporción conservada y revisar especialmente la peor lista. Favorecer primero la calidad de la más perjudicada, luego la suma del lote y la variedad. Comparar solapamiento, tiempo y cuota consumida, e invertir el orden de los pedidos para detectar si las últimas listas quedan sistemáticamente perjudicadas. Contrastar los resultados con una revisión musical de muestras.
+
+**CP-SAT, si la heurística resulta insuficiente.** El solucionador de OR-Tools trabaja con variables y restricciones enteras. Crear una variable binaria por par válido de grabación y lista. Un 1 significa incluirla. Para 30 pistas con 20 % de novedad, la suma de las variables de la lista debe ser 30 y la de las nuevas debe ser seis. Limitar también las sumas por artista y grabación. Escalar las puntuaciones a enteros y optimizar la calidad con las penalizaciones acordadas. El orden de reproducción se resuelve después. Distinguir solución factible, óptimo demostrado, inviabilidad demostrada y búsqueda inconclusa por límite de tiempo. [Guía de CP-SAT](https://developers.google.com/optimization/cp/cp_solver)
+
+### Publicación y verificación por destino
+
+Priorizar una integración estructurada que pueda crear, añadir y volver a leer las pistas con autorización del usuario. Implementar el contrato en la CLI para reutilizarlo desde Codex o Claude Code. Si conviene, un servidor MCP local puede exponer esas mismas operaciones a los agentes. MCP requiere un adaptador que acceda al servicio y conserve las credenciales localmente. [Arquitectura de MCP](https://modelcontextprotocol.io/docs/learn/architecture)
+
+| Servicio | Crear y añadir | Comprobar |
+|---|---|---|
+| Spotify | `POST /v1/me/playlists` con visibilidad privada y `POST /v1/playlists/{id}/items` en lotes de hasta 100. | `GET /v1/playlists/{id}/items` paginado. Validar permisos de lectura y escritura, cuenta y límites del proyecto. [Crear](https://developer.spotify.com/documentation/web-api/reference/create-playlist) · [Añadir](https://developer.spotify.com/documentation/web-api/reference/add-items-to-playlist) · [Leer](https://developer.spotify.com/documentation/web-api/reference/get-playlists-items) |
+| Apple Music | `POST /v1/me/library/playlists` con pistas o `POST /v1/me/library/playlists/{id}/tracks`. | Consultar la relación `tracks` de la lista de biblioteca, recorrer páginas y tolerar demoras de sincronización con reintentos acotados. Requiere acceso de desarrollador y autorización del usuario. [Crear](https://developer.apple.com/documentation/applemusicapi/create-a-new-library-playlist) · [Añadir](https://developer.apple.com/documentation/applemusicapi/add-tracks-to-a-library-playlist) · [Leer](https://developer.apple.com/documentation/applemusicapi/get-a-library-playlist) |
+
+Con la interfaz gráfica como alternativa, volver a abrir la lista y comparar lo observable. Registrar por separado las pistas enviadas y las verificadas. Comparar identidad, versión, orden y multiplicidad contra la propuesta original. Solo mostrar OK cuando coincida el contenido completo. Si se detectan omisiones, extras, duplicados o diferencias de orden, detallar únicamente los problemas. Una lectura incompleta se marca como pendiente. Ejemplos independientes de salida:
+
+```text
+OK        Spotify      30/30 verificadas · orden correcto
+PARCIAL   Apple Music  28/30 verificadas
+  #07  Mar de Papel — Patio      Sin coincidencia en el territorio
+  #19  Río Sur — Andén           Versión ambigua
+PENDIENTE Apple Music  30 enviadas · verificación incompleta
+```
+
+Guardar el detalle privado por pista desde la primera publicación para reanudar e incorporar retroalimentación futura. No imprimir credenciales, respuestas completas ni una línea por éxito. El denominador siempre es la cantidad solicitada. Si se omiten dos pistas, el informe debe decir 28/30 aunque se hayan agregado correctamente las 28 disponibles. En una segunda etapa, `on_unavailable: replace_similar` buscará sustituciones y conservará el registro de cada reemplazo.
+
+## 7. Experiencia de uso con Codex o Claude Code
+
+**Una conversación de entrada, tres etapas recuperables.** El usuario abre el repo y pide «Prepara mi historial y ayúdame a armar playlists». El agente identifica lo que ya existe y conduce el flujo. Quien prefiera dividirlo puede iniciar otro chat y pedir «Continúa la última ejecución». Los tres roles comparten archivos y contratos. El flujo básico funciona sin depender de que un cliente pueda crear otros chats o delegar tareas.
+
+| Etapa | Trabajo del agente | Resultado local propuesto |
+|---|---|---|
+| Preparar | Detectar formatos, validar cobertura, importar, perfilar y resumir anomalías. | Base y resumen del perfil con fecha de corte. |
+| Curar | Interpretar la intención, proponer géneros con evidencia, pedir solo decisiones pendientes y validar el lote. | Receta, candidatos seleccionados, orden, motivos y advertencias. |
+| Publicar | Resolver el destino solicitado, mostrar omisiones, ejecutar la publicación autorizada y verificarla. | Informe por destino, ID remoto y registro de resultados. |
+
+En el hito 6, crear en la raíz `AGENTS.md` con el flujo compartido y un `CLAUDE.md` mínimo que importe `@AGENTS.md` para clientes que lo necesiten. Mantener las reglas en un solo sitio. Documentar cómo reconocer el estado, qué comandos ejecutar, qué campos puede consultar el agente y cuándo pedir al usuario una decisión. El README tendrá un recorrido corto para principiantes y una alternativa manual por etapa. [Codex](https://learn.chatgpt.com/docs/agent-configuration/agents-md) · [Claude Code](https://code.claude.com/docs/en/memory)
+
+Pedido de entrada una vez implementado el flujo:
+
+> Hola, quiero preparar mi historial musical y crear playlists personalizadas. Reutiliza mi perfil si ya está listo, propón estilos basados en mi historial y pregúntame cuánta música nueva quiero descubrir y dónde quiero guardar las listas.
+
+El modelo principal se elige en el cliente. Las instrucciones del repositorio guían la conversación y no garantizan cambios de modelo ni creación de chats independientes. En clientes compatibles, la delegación explícita a subagentes con perfiles propios es una mejora opcional. Medir su costo frente al flujo de un único agente y evitar que dos agentes publiquen la misma lista. [Modelos](https://learn.chatgpt.com/docs/models) · [Subagentes](https://learn.chatgpt.com/docs/agent-configuration/subagents)
+
+Ejemplo de interfaz futura. Estos comandos todavía no están implementados.
+
+```sh
+garden prepare --source spotify --input "data/Spotify Extended Streaming History"
+garden profile --summary
+garden generate --recipe data/requests/diez-estilos.yaml
+garden status
+garden resume --run demo-01
+garden publish --run demo-01 --destination apple_music --dry-run
+```
+
+**Continuidad.** Mantener `data/runs/<run_id>/state.json` con versión del perfil, huella de los insumos, receta, semilla, versión del motor, último lote confirmado, pendientes, errores y próxima acción. Guardar de forma atómica después de cada bloque de trabajo, también durante el enriquecimiento. Si otra sesión continúa la tarea, validar las versiones y consultar el estado antes de ejecutar. Si se agotó la cuota del modelo, retomar cuando vuelva a haber capacidad. Abrir otro chat puede renovar el contexto disponible, pero no repone una cuota de cuenta.
+
+**Modelo y costo.** Empezar con Sol alto para implementar y con Sol medio para etiquetar casos pendientes en lotes pequeños y curar listas. Para evaluar Luna alto, comparar una muestra idéntica con etiquetas revisadas, midiendo errores, capacidad de dejar casos desconocidos, tiempo y consumo. Reservar Astra para ambigüedades o curaduría exigente si mejora los resultados. El código calcula métricas, resuelve IDs y valida cupos. Son recomendaciones ajustables según disponibilidad. [Modelos](https://learn.chatgpt.com/docs/models)
+
+**Cuándo evaluar una API de IA.** Mantener el piloto en el harness con la cuota de cada usuario. Reabrir la decisión si se requiere ejecución desatendida, una aplicación web independiente o si el volumen medido de clasificación justifica automatizarla fuera del chat. Antes de contratar, comparar costo por lote, tiempo, calidad y cobertura sobre la misma muestra. Las llamadas a una API de IA tienen facturación separada. Una clave de Last.fm y la autorización para publicar en un servicio musical cumplen funciones distintas. [Planes de Codex](https://learn.chatgpt.com/docs/pricing)
+
+## 8. Cómo saber si mejora el recomendador
+
+La evaluación cuantitativa es automática. La evaluación personal se reserva para comprobar aspectos que el registro no puede revelar, como si una transición se siente extraña, una recomendación sorprende o una lista resulta repetitiva.
+
+### Prueba A · Volver a escuchar
+
+1. Congelar el historial al 31 de diciembre de 2023. Generar perfiles y candidatos usando exclusivamente información disponible hasta ese día. Comparar sobre las mismas canciones elegibles y con desempate estable.
+2. Obtener las primeras 100 de cada método. Tomar como señal futura que el usuario escuche una canción al menos 30 segundos en tres días distintos de 2024. Medir cuántas de las 100 cumplen la condición. Este criterio se puede ajustar antes de la prueba.
+3. Comparar cantidad de reproducciones, días distintos, días ponderados por antigüedad y variantes con similitud. Repetir con cortes progresivos. Medir precisión, cobertura, diversidad y posición de los aciertos. Evitar elegir parámetros con el mismo período que se usará para la evaluación final.
+
+### Prueba B · Continuar una sesión
+
+Aprender relaciones solo con años anteriores. Al observar la primera canción de cada sesión de prueba, recomendar diez de otros artistas. Mirar las tres posiciones siguientes y descartar las del artista inicial. Excluir sesiones sin objetivos restantes. Contar un acierto por sesión si se anticipó al menos una de esas pistas. Reportar cuántas sesiones tienen vecinos disponibles. Comparar la referencia por días recientes con dos variantes que priorizan hasta cinco o hasta diez vecinos y completan los espacios restantes con la referencia.
+
+**Protocolo del piloto.** En A y B se usaron eventos de audio con URI de pista y al menos 30 segundos, días UTC, cortes al inicio de 2023, 2024 y 2025 y la URI como identidad provisional. La prueba B ordenó por hora final y separó sesiones ante brechas mayores a 30 minutos. Se usó el nombre del artista del álbum como aproximación al artista. Los cortes ya explorados sirven para desarrollar el método. Reservar un período todavía no evaluado para la validación final y reportar cualquier cambio de fuente o cobertura.
+
+### Prueba C · Descubrir música
+
+Excluir cualquier grabación ya registrada al corte. Congelar candidatos y señales externas disponibles en esa fecha y contrastar recomendaciones con primeras escuchas y retornos posteriores. Si solo se conocen las etiquetas, relaciones o disponibilidades de hoy, etiquetar el ejercicio como aproximado. No construir el universo de candidatos usando exclusivamente los descubrimientos futuros. Si falta un catálogo histórico fiable, registrar recomendaciones de hoy y medirlas en la próxima exportación. Una canción ausente en el futuro pudo no haberse mostrado al usuario.
+
+### Memoria de recomendaciones
+
+Desde la primera publicación guardar un ID local, fecha, pedido, lista, posición, grabación, novedad en ese momento, motivo, versión del motor y estado real por destino. El prefijo visible `[LG]` es opcional. El registro local y los IDs remotos permiten reconocer listas aunque se renombren.
+
+En una etapa posterior cruzar solo pistas publicadas con escuchas posteriores a 7, 30 y 90 días. Distinguir recomendaciones previas, exposición confirmada, repetición en días distintos, respuestas explícitas y ausencia de evidencia. Si la exportación omite la playlist de origen, solo podemos afirmar que la canción se escuchó después. No atribuir automáticamente el descubrimiento a Listening Garden ni tratar una ausencia como rechazo.
+
+## 9. Plan de implementación y criterios de cierre
+
+| Estado | Hito | Se considera terminado cuando… |
+|---|---|---|
+| [x] | 0. Inspección inicial de Spotify | Se revisaron estructura, cobertura temporal, señales problemáticas y densidad. Se probaron referencias preliminares en memoria. |
+| [ ] | 1. Importación local | Un comando importa la carpeta actual, concilia totales por tipo, excluye campos sensibles y una segunda ejecución no duplica escuchas. Hay ejemplos sintéticos de prueba. |
+| [ ] | 2. Perfil y primera lista histórica | La consulta de favoritas olvidadas devuelve grabaciones con razones comprobables. Se pueden contrastar casos de racha, persistencia y exposición breve. |
+| [ ] | 3. Evaluación reproducible | Un comando reproduce las pruebas A y B por corte y conserva un informe privado. Se elige el método inicial con evidencia y se registra la decisión. |
+| [ ] | 4. Enriquecimiento y descubrimiento | Una consulta recupera metadatos con procedencia, reutiliza caché y arma candidatas nuevas verificables. Se mide la cobertura por estilo. |
+| [ ] | 5. Generación de lotes | Una receta genera varias listas con cupos exactos o explica faltantes. Comparar lotes de 3 y 10, orden inverso, calidad de la peor lista y repeticiones permitidas frente a exclusividad estricta. Validar por código. |
+| [ ] | 6. Agente y reanudación | Con instrucciones compartidas y un único pedido, el usuario puede interrumpir el flujo y retomarlo desde otro chat sin repetir trabajo confirmado. |
+| [ ] | 7. Resolución y publicación | Verificar éxito completo, omisión, versión ambigua, reintento y lectura incompleta. Informar por destino con resumen y solo excepciones. La prueba manual previa en ambas apps acredita el flujo de interfaz con una pista. Falta validar la integración del proyecto. |
+| [ ] | 8. Otras fuentes y portabilidad | Con una exportación de Apple Music se valida su esquema, se incorporan eventos y se resuelven coincidencias entre servicios. Otra persona puede repetir el flujo con sus propios datos. |
+| [ ] | 9. Mejora basada en evidencia | Se comparan resultados posteriores, grupos, embeddings y sustituciones opcionales. Se incorporan únicamente mejoras justificadas para el perfil y la tarea. |
+
+**Orden flexible.** El adaptador de Apple puede adelantarse en cuanto haya una muestra. La memoria de publicación se captura en el hito 7, aunque su análisis espere al 9. El primer resultado útil llega en el hito 2, sin depender de un catálogo externo.
+
+## 10. Registro de decisiones
+
+| Hito | Motivo | Decisión y revisión pendiente |
+|---|---|---|
+| Diseño inicial | El historial incluye reproducciones breves y señales cuya calidad varía por año. | Separar exposición de afinidad. Revisar umbrales y cobertura por fuente antes de puntuar. |
+| Exploración | La recurrencia reciente funcionó bien para recuperar favoritas. Los vecinos tuvieron resultados variables. | Usar días ponderados como referencia para gusto actual. Evaluar vecindad por tarea y perfil. |
+| Portabilidad | Las cuentas tienen territorios y catálogos diferentes. | Mantener el catálogo personal independiente del destino. Omitir e informar faltantes en la primera versión. |
+| Uso compartido | La sesión puede terminar y los usuarios tienen distintas herramientas. | Guardar estado privado y contratos estables entre etapas. Compartir instrucciones y datos ficticios. |
+| Curaduría por lotes | Un reparto secuencial puede agotar las opciones de los últimos estilos. | Compartir referencias, puntuar por estilo y repartir IDs en conjunto. Probar repeticiones limitadas y medir el efecto. |
+| Publicación | Un envío aceptado puede quedar incompleto. | Leer de vuelta, conciliar por destino y mostrar solo excepciones. Guardar memoria desde el primer envío. |
+| Modelo de ejecución | Se busca una experiencia sencilla para uso personal. | Una conversación por defecto. Evaluar API de IA por autonomía, aplicación web o volumen demostrado. |
+
+Al cerrar cada hito, actualizar su estado y añadir una fila con fecha, decisión, evidencia, restricciones pendientes y referencia al cambio. Conservar mediciones, ejemplos personales y reportes de cada ejecución bajo `data/`. El roadmap documenta el comportamiento compartido del proyecto.
