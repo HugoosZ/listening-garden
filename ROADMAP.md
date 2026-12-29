@@ -353,6 +353,15 @@ En una etapa posterior cruzar solo pistas publicadas con escuchas posteriores a 
 
 **Orden flexible.** El adaptador de Apple puede adelantarse en cuanto haya una muestra. La memoria de publicación se captura en el hito 7, aunque su análisis espere al 9.
 
+### Segunda etapa opcional · Curaduría con fuentes externas
+
+Después de escuchar el piloto del hito 4, identificar qué referencias y descubrimientos encajaron con el ambiente pedido. Si el usuario considera que la selección se aleja de lo que buscaba, puede optar por probar una segunda pasada con descripciones editoriales y reseñas públicas de las pistas candidatas. El objetivo es mejorar la selección en pedidos subjetivos como «para manejar de noche, envolvente pero con ritmo».
+
+- Buscar evidencia para la grabación concreta. Guardar el enlace y distinguir las descripciones de la pista, las del artista y las inferencias del agente. Si la evidencia solo describe al artista o la versión es dudosa, marcar el ambiente como incierto.
+- Probar ambas variantes con el mismo pedido, las mismas referencias iniciales y el mismo cupo de descubrimientos. Comparar cuáles pondría el usuario en ese contexto y registrar su decisión antes de incorporar esta capa al flujo habitual.
+
+Esta mejora se evalúa después del piloto y su adopción queda a criterio del usuario. El cierre del hito 4 depende de obtener candidatas identificables con un vínculo explicable a las referencias.
+
 ### Evidencia de cierre de los hitos 1 y 2
 
 - El 28 de diciembre de 2026 se ejecutó la CLI con Python 3.14 y DuckDB 2.0.1. La validación leyó la entrega real dos veces, verificó la conciliación por tipo y el manifiesto SHA-256 y comparó los perfiles de ambas cargas. El informe `data/validacion-hitos-1-2.json` y la lista resultante quedaron bajo `data/`, excluida de Git.
