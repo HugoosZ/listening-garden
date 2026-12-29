@@ -2,7 +2,7 @@
 
 **Objetivo.** Convertir las exportaciones personales de escucha en playlists que cada persona pueda explicar, ajustar y llevar a su servicio de música. El primer caso de uso es recuperar música propia y dosificar los descubrimientos. La preparación corre localmente, una vez por entrega de datos. Cada pedido reutiliza el perfil.
 
-**Estado del proyecto.** La importación de Spotify, el perfil y la lista histórica están implementados y validados. El [README](README.md) documenta los comandos disponibles. Los ejemplos del roadmap son ficticios y las casillas distinguen lo comprobado de las funciones pendientes.
+**Estado del proyecto.** La importación de Spotify, el perfil, la lista histórica y la evaluación reproducible están implementados y validados. El [README](README.md) documenta los comandos disponibles. Los ejemplos del roadmap son ficticios y las casillas distinguen lo comprobado de las funciones pendientes.
 
 ## 1. Qué debería poder pedir una persona
 
@@ -318,11 +318,11 @@ La evaluación cuantitativa es automática. La evaluación personal se reserva p
 
 1. Congelar el historial al 31 de diciembre de 2023. Generar perfiles y candidatos usando exclusivamente información disponible hasta ese día. Comparar sobre las mismas canciones elegibles y con desempate estable.
 2. Obtener las primeras 100 de cada método. Tomar como señal futura que el usuario escuche una canción al menos 30 segundos en tres días distintos de 2024. Medir cuántas de las 100 cumplen la condición. Este criterio se puede ajustar antes de la prueba.
-3. Comparar cantidad de reproducciones, días distintos, días ponderados por antigüedad y variantes con similitud. Repetir con cortes progresivos. Medir precisión, cobertura, diversidad y posición de los aciertos. Evitar elegir parámetros con el mismo período que se usará para la evaluación final.
+3. Comparar cantidad de reproducciones significativas, días distintos y días ponderados por antigüedad. Repetir con cortes progresivos. Medir precisión, recuperación de pistas conocidas, artistas distintos y posición de los aciertos. Evitar elegir parámetros con el mismo período que se usará para la evaluación final.
 
 ### Prueba B · Continuar una sesión
 
-Aprender relaciones solo con años anteriores. Al observar la primera canción de cada sesión de prueba, recomendar diez de otros artistas. Mirar las tres posiciones siguientes y descartar las del artista inicial. Excluir sesiones sin objetivos restantes. Contar un acierto por sesión si se anticipó al menos una de esas pistas. Reportar cuántas sesiones tienen vecinos disponibles. Comparar la referencia por días recientes con dos variantes que priorizan hasta cinco o hasta diez vecinos y completan los espacios restantes con la referencia.
+Aprender relaciones solo con la ventana de entrenamiento. Al observar la primera canción de cada sesión de prueba, recomendar hasta diez de otros artistas. Mirar las tres posiciones siguientes y descartar las del artista inicial. Excluir sesiones sin objetivos restantes. Contar un acierto por sesión si se anticipó al menos una de esas pistas. Reportar cuántas sesiones tienen vecinos disponibles y cuántas contienen algún objetivo elegible ya conocido. Comparar el conteo de reproducciones, los días recientes y dos variantes que priorizan hasta cinco o hasta diez vecinos y completan los espacios restantes con días recientes.
 
 **Protocolo del piloto.** En A y B se usaron eventos de audio con URI de pista y al menos 30 segundos, días UTC, cortes al inicio de 2023, 2024 y 2025 y la URI como identidad provisional. La prueba B ordenó por hora final y separó sesiones ante brechas mayores a 30 minutos. Se usó el nombre del artista del álbum como aproximación al artista. Los cortes ya explorados sirven para desarrollar el método. Reservar un período todavía no evaluado para la validación final y reportar cualquier cambio de fuente o cobertura.
 
@@ -343,7 +343,7 @@ En una etapa posterior cruzar solo pistas publicadas con escuchas posteriores a 
 | [x] | 0. Inspección inicial de Spotify | Se revisaron estructura, cobertura temporal, señales problemáticas y densidad. Se probaron referencias preliminares en memoria. |
 | [x] | 1. Importación local | `garden prepare` concilia totales por tipo y omite campos de conexión. La reimportación real coincidió con la primera carga y las huellas de los archivos originales coincidieron antes y después. Las pruebas sintéticas cubren solapamiento, multiplicidad y entrega corrupta. |
 | [x] | 2. Perfil y primera lista histórica | `garden profile` distingue rachas, persistencia y exposición breve. `garden forgotten` produjo una lista de 30 pistas y se comprobó cada motivo contra los eventos importados. Las pruebas sintéticas cubren los patrones, las fechas de corte y la actividad de otra grabación del mismo artista. |
-| [ ] | 3. Evaluación reproducible | Un comando reproduce las pruebas A y B por corte y conserva un informe privado. Se elige el método inicial con evidencia y se registra la decisión. |
+| [x] | 3. Evaluación reproducible | `garden evaluate` ejecuta A y B por corte, guarda un informe privado y registra los parámetros utilizados. La validación usa tres cortes del piloto y una ventana parcial posterior. |
 | [ ] | 4. Enriquecimiento y descubrimiento | Una consulta recupera metadatos con procedencia, reutiliza caché y arma candidatas nuevas verificables. Se mide la cobertura por estilo. |
 | [ ] | 5. Generación de lotes | Una receta genera varias listas con cupos exactos o explica faltantes. Comparar lotes de 3 y 10, orden inverso, calidad de la peor lista y repeticiones permitidas frente a exclusividad estricta. Validar por código. |
 | [ ] | 6. Agente y reanudación | Con instrucciones compartidas y un único pedido, el usuario puede interrumpir el flujo y retomarlo desde otro chat sin repetir trabajo confirmado. |
@@ -361,6 +361,13 @@ En una etapa posterior cruzar solo pistas publicadas con escuchas posteriores a 
 - Las consultas usan días UTC y el último día importado como corte predeterminado. La actividad de un artista se aproxima por el nombre de artista de álbum disponible al corte. La selección ordena por días históricos, cantidad de escuchas significativas y antigüedad de la última escucha. Los umbrales son configurables.
 - La revisión de QA añadió dos reglas. Una entrega con filas inválidas conserva el historial activo salvo autorización explícita con `--allow-invalid`. La etiqueta `persistent` exige escuchas significativas en dos o más años calendario y al menos 30 días entre la primera y la última.
 
+### Evidencia de cierre del hito 3
+
+- Se compararon 2023, 2024 y 2025 con sus respectivos cortes del 31 de diciembre anterior. Después se ejecutaron los mismos parámetros sobre enero a noviembre de 2026. Los informes agregados quedan en `data/evaluation/` y registran fechas solicitadas y observadas, parámetros e identificación del manifiesto de entrada.
+- Para A, los días con peso de recencia conservaron la mayor proporción de aciertos en los cuatro cortes. También concentraron el top 100 en menos artistas. Se mantienen como primera referencia para el gusto actual, con la variedad de artistas como métrica aparte.
+- Para B, la variante de hasta cinco vecinos mejoró levemente frente a la recencia en tres de las cuatro ventanas, con una cobertura de vecinos inferior a la mitad de las sesiones. La recencia queda como referencia general y el método de hasta cinco vecinos como opción experimental para sugerencias dependientes de una pista inicial.
+- La evaluación mide repeticiones observadas en Spotify. Un ID distinto puede representar la misma grabación, el orden puede reflejar playlists o autoplay y el último período tiene cobertura parcial. Ninguna prueba mide directamente la calidad percibida de una playlist de redescubrimiento.
+
 ## 10. Registro de decisiones
 
 | Hito | Motivo | Decisión y revisión pendiente |
@@ -373,5 +380,6 @@ En una etapa posterior cruzar solo pistas publicadas con escuchas posteriores a 
 | Publicación | Un envío aceptado puede quedar incompleto. | Leer de vuelta, conciliar por destino y mostrar solo excepciones. Guardar memoria desde el primer envío. |
 | Modelo de ejecución | Se busca una experiencia sencilla para uso personal. | Una conversación por defecto. Evaluar API de IA por autonomía, aplicación web o volumen demostrado. |
 | Hitos 1 y 2 | Reimportación y motivos comprobados con la exportación local. | Persistir eventos y un manifiesto de archivos de origen. Calcular las métricas al consultar para permitir cortes reproducibles. La equivalencia entre servicios queda en el hito 8. |
+| Hito 3 | Los rankings y las sugerencias de sesión responden a objetivos distintos. | Mantener días ponderados por recencia como referencia general. Evaluar hasta cinco vecinos cuando haya pista inicial y evidencia suficiente. |
 
 Al cerrar cada hito, actualizar su estado y añadir una fila con fecha, decisión, evidencia, restricciones pendientes y referencia al cambio. Conservar mediciones, ejemplos personales y reportes de cada ejecución bajo `data/`. El roadmap documenta el comportamiento compartido del proyecto.

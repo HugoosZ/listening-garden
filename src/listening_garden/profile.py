@@ -8,6 +8,7 @@ import duckdb
 MIN_PLAY_MS = 30_000
 HALF_LIFE_DAYS = 180
 MIN_PERSISTENT_SPAN_DAYS = 30
+RECENT_ORDER = "recent_score DESC, meaningful_days DESC, recording_id"
 
 # Los cortes son inclusivos y las consultas usan días UTC.
 HISTORY = """
@@ -42,11 +43,14 @@ track_stats AS (
            max(meaningful_events) AS peak_day_events,
            min(day) FILTER (WHERE meaningful_events > 0) AS first_meaningful_day,
            max(day) FILTER (WHERE meaningful_events > 0) AS last_meaningful_day,
-           sum(pow(2, -(CAST(? AS DATE) - day) / ?))
+           sum(pow(2, -(CAST(? AS DATE) - day) / ?) ORDER BY day)
                FILTER (WHERE meaningful_events > 0) AS recent_score
     FROM daily GROUP BY recording_id
-),
-artist_stats AS (
+)
+"""
+
+PROFILE_STATS = """
+, artist_stats AS (
     SELECT lower(credits.artist) AS artist_key,
            count(DISTINCT history.day) FILTER (WHERE history.meaningful) AS meaningful_days
     FROM history JOIN credits USING (recording_id)
@@ -82,7 +86,7 @@ def dictionaries(result: duckdb.DuckDBPyConnection) -> list[dict]:
 def summarize(db: duckdb.DuckDBPyConnection, as_of: date | None, min_ms: int, top: int) -> dict:
     anchor = cutoff(db, as_of)
     parameters = [min_ms, anchor, anchor, HALF_LIFE_DAYS, MIN_PERSISTENT_SPAN_DAYS]
-    totals, = dictionaries(db.execute(HISTORY + TRACK_STATS + """
+    totals, = dictionaries(db.execute(HISTORY + TRACK_STATS + PROFILE_STATS + """
         SELECT (SELECT min(day) FROM history) AS first_day,
                (SELECT max(day) FROM history) AS last_day,
                coalesce(sum(events), 0)::BIGINT AS events,
@@ -103,13 +107,13 @@ def summarize(db: duckdb.DuckDBPyConnection, as_of: date | None, min_ms: int, to
         **totals,
     }
     if top:
-        report["top_tracks"] = dictionaries(db.execute(HISTORY + TRACK_STATS + """
+        report["top_tracks"] = dictionaries(db.execute(HISTORY + TRACK_STATS + PROFILE_STATS + f"""
             SELECT recording_id, title, artist, album, events, played_ms,
                    meaningful_days, meaningful_years, peak_day_events,
                    last_meaningful_day, recent_score, listening_pattern
             FROM signals JOIN credits USING (recording_id)
             WHERE meaningful_days > 0
-            ORDER BY recent_score DESC, meaningful_days DESC, recording_id
+            ORDER BY {RECENT_ORDER}
             LIMIT ?
         """, [*parameters, top]))
     return report

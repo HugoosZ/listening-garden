@@ -9,7 +9,7 @@ import tempfile
 
 import duckdb
 
-from . import profile
+from . import evaluation, profile
 from .importing import SOURCES, ImportError, prepare
 
 
@@ -26,7 +26,7 @@ def positive(value: str) -> int:
 def write_report(path: Path, report: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=path.parent) as temporary:
-        draft = Path(temporary) / "playlist.json"
+        draft = Path(temporary) / "report.json"
         draft.write_text(json.dumps(report, ensure_ascii=False, default=str, indent=2) + "\n",
                          encoding="utf-8")
         # Publicar el archivo completo y proteger cualquier destino existente.
@@ -47,6 +47,14 @@ def parser_for_garden() -> argparse.ArgumentParser:
 
     summary = commands.add_parser("profile", help="consultar métricas del historial")
     summary.add_argument("--top", type=positive, help="incluir este número de favoritos actuales")
+
+    benchmark = commands.add_parser("evaluate", help="comparar métodos con escuchas posteriores")
+    benchmark.add_argument("--cutoff", type=date.fromisoformat, required=True,
+                           help="último día disponible para los métodos, AAAA-MM-DD")
+    benchmark.add_argument("--through", type=date.fromisoformat, required=True,
+                           help="último día de la evaluación, AAAA-MM-DD")
+    benchmark.add_argument("--min-play-ms", type=positive, default=profile.MIN_PLAY_MS)
+    benchmark.add_argument("--output", type=Path, required=True, help="archivo JSON nuevo")
 
     playlist = commands.add_parser("forgotten", help="generar una lista histórica")
     playlist.add_argument("--from-year", type=positive, required=True)
@@ -75,6 +83,10 @@ def main(argv: list[str] | None = None) -> int:
             with duckdb.connect(str(args.db), read_only=True) as db:
                 if args.command == "profile":
                     result = profile.summarize(db, args.as_of, args.min_play_ms, args.top or 0)
+                elif args.command == "evaluate":
+                    report = evaluation.evaluate(db, args.cutoff, args.through, args.min_play_ms)
+                    write_report(args.output, report)
+                    result = {**report, "output": str(args.output)}
                 else:
                     playlist = profile.forgotten(
                         db, from_year=args.from_year, to_year=args.to_year, as_of=args.as_of,

@@ -49,6 +49,64 @@ class GardenTest(unittest.TestCase):
         return self.cli("prepare", "--source", "spotify", "--input", str(self.directory),
                         *args, **options)
 
+    def test_evaluate_separates_windows_and_counts_only_repeated_returns(self):
+        def pair(day, seed="Seed", other="Neighbor"):
+            return [track(seed, day, artist="Uno"),
+                    track(other, day, artist="Dos", time="00:05:00Z")]
+
+        self.save("Audio_2025", [
+            *pair("2023-12-01"), *pair("2023-12-03"), *pair("2023-12-05"),
+            *pair("2023-12-07", "Cold"),
+            *(track(f"Decoy{i}", day, artist="Dos", time=f"00:{i:02d}:00Z")
+              for day in ("2023-12-26", "2023-12-27", "2023-12-28", "2023-12-29")
+              for i in range(10)),
+            *pair("2024-01-01"), *pair("2024-01-02"), *pair("2024-01-03"),
+            *pair("2024-01-04", "Cold", "New"),
+            *pair("2024-01-05", "Cold", "New"),
+            *pair("2024-01-06", "Cold", "New"),
+            *pair("2024-01-07", "Cold", "Future"),
+        ])
+        self.prepare()
+        output = self.directory / "evaluation.json"
+        args = ("evaluate", "--cutoff", "2023-12-31", "--through", "2024-01-06",
+                "--output", str(output))
+        result = self.cli(*args)
+        stored = json.loads(output.read_text())
+        self.assertEqual(stored, {key: value for key, value in result.items() if key != "output"})
+        self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+        summary = stored["returning"]
+        self.assertEqual((summary["known_candidates"], summary["returned_tracks"],
+                          summary["returned_known_tracks"]), (13, 4, 3))
+        self.assertEqual(summary["methods"]["recent_days"]["hits"], 3)
+        session = stored["session"]
+        self.assertEqual((session["evaluated_sessions"], session["sessions_with_neighbors"],
+                          session["sessions_with_known_target"]), (6, 3, 3))
+        self.assertEqual(session["methods"]["recent_days"]["hits"], 0)
+        self.assertEqual(session["methods"]["neighbors_5"]["hits"], 3)
+        self.assertEqual(session["methods"]["neighbors_10"]["hits"], 3)
+        self.assertIn("ya existe", self.cli(*args, success=False))
+        self.assertEqual(json.loads(output.read_text()), stored)
+
+    def test_evaluate_reports_no_sessions_when_successive_plays_share_an_artist(self):
+        self.save("Audio_2024", [
+            track("A", "2023-12-01"),
+            track("A", "2024-01-01"),
+            track("B", "2024-01-01", time="00:29:00Z"),
+            track("C", "2024-01-01", artist="Otro", time="00:59:01Z"),
+        ])
+        self.prepare()
+        output = self.directory / "evaluation.json"
+        result = self.cli("evaluate", "--cutoff", "2023-12-31", "--through", "2024-01-01",
+                          "--output", str(output))
+        self.assertEqual(result["session"]["evaluated_sessions"], 0)
+        self.assertEqual(result["session"]["skipped_sessions"], 2)
+        self.assertIsNone(result["session"]["methods"]["recent_days"]["hit_rate"])
+        self.assertIsNone(result["returning"]["methods"]["recent_days"]["recall_known"])
+        self.assertIn("--through debe ser posterior", self.cli(
+            "evaluate", "--cutoff", "2024-01-01", "--through", "2023-12-31",
+            "--output", str(output), success=False,
+        ))
+
     def test_classifies_and_reconciles_overlaps_without_exposing_private_fields(self):
         a = track("A", "2021-05-01")
         b = track("B", "2021-05-01")

@@ -35,7 +35,23 @@ Por defecto, una candidata debe tener escuchas de al menos 30 segundos en tres d
 
 Los tres umbrales se ajustan con `--min-days`, `--forgotten-days` y `--artist-days`. Tanto `profile` como `forgotten` admiten `--min-play-ms` y `--as-of AAAA-MM-DD`. El corte es inclusivo y usa días UTC. Por defecto se toma la fecha del último evento importado, lo que permite repetir el pedido aunque pase el tiempo.
 
-## Pruebas
+## Evaluar el recomendador
+
+Para comparar las estrategias del recomendador con tu historial, ejecuta:
+
+```sh
+.venv/bin/garden evaluate --cutoff 2023-12-31 --through 2024-12-31 \
+  --output data/evaluation/2024.json
+```
+
+El corte incluye el último día disponible para formar los rankings y aprender relaciones. La evaluación va desde el día siguiente hasta `--through`, inclusive. Las fechas usan UTC. El comando lee DuckDB en modo de solo lectura y escribe un informe agregado. Para repetirlo, indica un archivo de salida nuevo.
+
+- `returning` compara tres listas de hasta 100 pistas conocidas. Un `hit` es una pista que escuchaste en al menos tres días de la ventana de evaluación. Compara los aciertos, su posición en el ranking y la cantidad de artistas distintos. `recall_known` mide qué fracción de las pistas recurrentes que ya conocías quedó en la lista.
+- `session` muestra cuántas veces alguna de hasta diez sugerencias coincidió con una de las tres posiciones posteriores a la primera pista, al evaluar canciones de otros artistas. `recent_days` usa favoritas recientes. `neighbors_5` y `neighbors_10` usan primero hasta cinco o diez pistas que aparecían cerca de la inicial en sesiones anteriores y completan con favoritas recientes. `plays` usa el conteo histórico.
+
+Los dos experimentos usan escuchas de al menos 30 segundos por defecto y agrupan por ID interno. El informe muestra las fechas con escuchas observadas, la cobertura de cada experimento y los parámetros utilizados.
+
+## Pruebas sintéticas
 
 ```sh
 .venv/bin/python -m unittest discover -s tests -v
