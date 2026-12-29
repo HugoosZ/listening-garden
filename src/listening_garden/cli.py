@@ -9,7 +9,8 @@ import tempfile
 
 import duckdb
 
-from . import evaluation, profile
+from . import discovery, evaluation, profile
+from .catalog import CatalogClient, CatalogError, mbid
 from .importing import SOURCES, ImportError, prepare
 
 
@@ -21,6 +22,13 @@ def positive(value: str) -> int:
     if number <= 0:
         raise argparse.ArgumentTypeError("debe ser un entero positivo")
     return number
+
+
+def recording_mbid(value: str) -> str:
+    identity = mbid(value)
+    if identity is None:
+        raise argparse.ArgumentTypeError("debe ser un MBID de grabación válido")
+    return identity
 
 
 def write_report(path: Path, report: dict) -> None:
@@ -56,6 +64,15 @@ def parser_for_garden() -> argparse.ArgumentParser:
     benchmark.add_argument("--min-play-ms", type=positive, default=profile.MIN_PLAY_MS)
     benchmark.add_argument("--output", type=Path, required=True, help="archivo JSON nuevo")
 
+    discover = commands.add_parser("discover", help="buscar candidatas desde una canción de referencia")
+    discover.add_argument("--title", required=True)
+    discover.add_argument("--artist", required=True)
+    discover.add_argument("--mbid", type=recording_mbid, help="elegir una grabación concreta")
+    discover.add_argument("--mode", choices=("easy", "medium", "hard"), default="medium")
+    discover.add_argument("--max-artists", type=int, choices=range(0, 11), default=3)
+    discover.add_argument("--per-artist", type=int, choices=range(1, 11), default=2)
+    discover.add_argument("--output", type=Path, required=True, help="archivo JSON nuevo")
+
     playlist = commands.add_parser("forgotten", help="generar una lista histórica")
     playlist.add_argument("--from-year", type=positive, required=True)
     playlist.add_argument("--to-year", type=positive, required=True)
@@ -87,6 +104,16 @@ def main(argv: list[str] | None = None) -> int:
                     report = evaluation.evaluate(db, args.cutoff, args.through, args.min_play_ms)
                     write_report(args.output, report)
                     result = {**report, "output": str(args.output)}
+                elif args.command == "discover":
+                    if args.output.exists():
+                        raise FileExistsError
+                    client = CatalogClient(args.db.parent / "cache" / "catalog")
+                    report = discovery.discover(
+                        db, client, title=args.title, artist=args.artist, selected_id=args.mbid,
+                        mode=args.mode, max_artists=args.max_artists, max_recordings=args.per_artist,
+                    )
+                    write_report(args.output, report)
+                    result = {**report, "output": str(args.output)}
                 else:
                     playlist = profile.forgotten(
                         db, from_year=args.from_year, to_year=args.to_year, as_of=args.as_of,
@@ -102,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
                         "selected": len(playlist["tracks"]),
                         "output": str(args.output),
                     }
-    except (ImportError, ValueError) as error:
+    except (ImportError, CatalogError, ValueError) as error:
         parser.exit(1, f"garden: {error}\n")
     except FileExistsError:
         parser.exit(1, "garden: el archivo de salida ya existe. Elige otro nombre.\n")

@@ -51,6 +51,31 @@ El corte incluye el último día disponible para formar los rankings y aprender 
 
 Los dos experimentos usan escuchas de al menos 30 segundos por defecto y agrupan por ID interno. El informe muestra las fechas con escuchas observadas, la cobertura de cada experimento y los parámetros utilizados.
 
+## Buscar descubrimientos a partir de una canción
+
+```sh
+.venv/bin/garden discover --title "Die for You" --artist Joji \
+  --output data/discovery/joji.json
+```
+
+MusicBrainz resuelve la grabación y sus géneros. ListenBrainz devuelve grabaciones del artista de referencia y de artistas relacionados. El comando cruza sus metadatos con el historial local y reporta pistas conocidas, posibles variantes y pistas sin coincidencia. Incluye la procedencia y la cobertura de etiquetas por separado para grabación, lanzamiento y artista. La recomendación de ListenBrainz se basa en el artista de referencia y el informe todavía requiere curaduría y verificación en el destino.
+
+El cliente hace hasta ocho intentos por consulta ante errores transitorios. Se detiene al recibir una respuesta válida y respeta `Retry-After` cuando el proveedor lo indica. Si el proveedor pide esperar más de diez segundos, la consulta termina para poder retomarla más tarde.
+
+Las coincidencias plausibles por título abreviado y crédito compatible quedan como `possible_version`. Cuando dos MBID comparten título, crédito e ISRC, el comando consulta MusicBrainz. Solo agrupa los IDs que apuntan a la misma grabación y conserva ambos si siguen siendo distintos o falta confirmación.
+
+El tamaño de la consulta se controla con `--max-artists` y `--per-artist`. Los valores predeterminados sirven para un piloto. Si quedan pocas candidatas, puedes ampliar la consulta o usar otra referencia de un artista que represente el estilo. La búsqueda por rondas hasta llenar el cupo de la playlist queda en el roadmap.
+
+Si falla el buscador por texto o la coincidencia es ambigua, abre la ficha de la grabación exacta en MusicBrainz y copia el identificador que aparece después de `/recording/` en la URL. Pásalo con `--mbid` para saltar la búsqueda por texto. La CLI comprueba que la ficha corresponda al título y al crédito indicados. Para el piloto de Joji se usó `--mbid 90703a64-dd81-49db-95d4-e51f606a5e9c`. Las consultas restantes requieren una respuesta en caché o acceso al proveedor.
+
+El informe y la caché quedan bajo `data/` si se usa la base predeterminada y la salida del ejemplo. La caché conserva siete días las respuestas exitosas y el informe cuenta las consultas HTTP y los aciertos de caché. Si repites el pedido, indica otro archivo de salida.
+
+### Buscar un MBID con el CSV de MusicBrainz
+
+Si el agente tampoco puede resolver la referencia mediante la ficha pública, puede usar el CSV local. Para prepararlo, abre el [índice de descargas de MetaBrainz](https://data.metabrainz.org/pub/musicbrainz/canonical_data/), elige una edición fechada, descarga el archivo `.tar.zst` y extrae `canonical_musicbrainz_data.csv` bajo `data/`. El paquete verificado en diciembre de 2026 ocupa alrededor de 2 GB comprimido. Si el agente carece de acceso web, puedes proporcionarle el CSV ya extraído o indicarle el MBID desde la ficha pública.
+
+Con DuckDB, compara `recording_name` y `artist_credit_name` con el título y el crédito de la referencia. Usa `release_name` si conoces el lanzamiento. Si la coincidencia identifica la versión solicitada, pasa el `recording_mbid` a `garden discover --mbid` junto al título y el artista. Si quedan varias versiones plausibles, conserva las opciones para revisión. El CSV ofrece grabaciones canónicas con cobertura variable para mezclas y ediciones específicas. El cruce se hace localmente y las consultas de descubrimiento siguen usando la caché o el proveedor. [Columnas y alcance del CSV](https://musicbrainz.org/doc/Canonical_MusicBrainz_data)
+
 ## Pruebas sintéticas
 
 ```sh

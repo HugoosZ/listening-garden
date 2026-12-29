@@ -2,7 +2,7 @@
 
 **Objetivo.** Convertir las exportaciones personales de escucha en playlists que cada persona pueda explicar, ajustar y llevar a su servicio de música. El primer caso de uso es recuperar música propia y dosificar los descubrimientos. La preparación corre localmente, una vez por entrega de datos. Cada pedido reutiliza el perfil.
 
-**Estado del proyecto.** La importación de Spotify, el perfil, la lista histórica y la evaluación reproducible están implementados y validados. El [README](README.md) documenta los comandos disponibles. Los ejemplos del roadmap son ficticios y las casillas distinguen lo comprobado de las funciones pendientes.
+**Estado del proyecto.** La importación de Spotify, el perfil, la lista histórica y la evaluación reproducible están implementados y validados. El descubrimiento tiene un primer piloto funcional. El [README](README.md) documenta los comandos disponibles. Los ejemplos del roadmap son ficticios y las casillas distinguen lo comprobado de las funciones pendientes.
 
 ## 1. Qué debería poder pedir una persona
 
@@ -350,7 +350,7 @@ En una etapa posterior cruzar solo pistas publicadas con escuchas posteriores a 
 | [x] | 1. Importación local | `garden prepare` concilia totales por tipo y omite campos de conexión. La reimportación real coincidió con la primera carga y las huellas de los archivos originales coincidieron antes y después. Las pruebas sintéticas cubren solapamiento, multiplicidad y entrega corrupta. |
 | [x] | 2. Perfil y primera lista histórica | `garden profile` distingue rachas, persistencia y exposición breve. `garden forgotten` produjo una lista de 30 pistas y se comprobó cada motivo contra los eventos importados. Las pruebas sintéticas cubren los patrones, las fechas de corte y la actividad de otra grabación del mismo artista. |
 | [x] | 3. Evaluación reproducible | `garden evaluate` ejecuta A y B por corte, guarda un informe privado y registra los parámetros utilizados. La validación usa tres cortes del piloto y una ventana parcial posterior. |
-| [ ] | 4. Enriquecimiento y descubrimiento | Una consulta recupera metadatos con procedencia, reutiliza caché y arma candidatas nuevas verificables. Se mide la cobertura por estilo. |
+| [x] | 4. Enriquecimiento y descubrimiento | `garden discover` recupera metadatos con procedencia, reutiliza caché y contrasta candidatas con el historial. Se comprobó la búsqueda por título y artista en vivo con una referencia y se midió la cobertura con referencias de tres estilos. |
 | [ ] | 5. Generación de lotes | Una receta genera varias listas con cupos exactos o explica faltantes. Comparar lotes de 3 y 10, orden inverso, calidad de la peor lista y repeticiones permitidas frente a exclusividad estricta. Validar por código. |
 | [ ] | 6. Agente y reanudación | Con instrucciones compartidas y un único pedido, el usuario puede interrumpir el flujo y retomarlo desde otro chat sin repetir trabajo confirmado. |
 | [ ] | 7. Resolución y publicación | Verificar éxito completo, omisión, versión ambigua, reintento y lectura incompleta. Informar por destino con resumen y solo excepciones. La prueba manual previa en ambas apps acredita el flujo de interfaz con una pista. Falta validar la integración del proyecto. |
@@ -383,6 +383,35 @@ Esta mejora se evalúa después del piloto y su adopción queda a criterio del u
 - Para B, la variante de hasta cinco vecinos mejoró levemente frente a la recencia en tres de las cuatro ventanas, con una cobertura de vecinos inferior a la mitad de las sesiones. La recencia queda como referencia general y el método de hasta cinco vecinos como opción experimental para sugerencias dependientes de una pista inicial.
 - La evaluación mide repeticiones observadas en Spotify. Un ID distinto puede representar la misma grabación, el orden puede reflejar playlists o autoplay y el último período tiene cobertura parcial. Ninguna prueba mide directamente la calidad percibida de una playlist de redescubrimiento.
 
+### Primer piloto del hito 4
+
+- La CLI resolvió una grabación de referencia por MBID en MusicBrainz, consultó LB Radio por artista y resolvió los títulos en lote. El cruce usó la base DuckDB de solo lectura. Solo se enviaron a los catálogos los términos públicos de la referencia y los identificadores devueltos por los proveedores.
+- La CLI agrupa resultados con el mismo MBID. Ante un ISRC compartido con título y crédito compatibles, solo confirma la equivalencia si las fichas de MusicBrainz apuntan al mismo MBID. El informe conserva las fuentes, separa coincidencias conocidas de posibles variantes y deja los IDs sin ficha aparte. La ausencia de coincidencia depende de los identificadores y metadatos disponibles en el historial.
+- La repetición con la misma referencia reutilizó todas las respuestas con cero llamadas HTTP. El buscador por título y artista respondió `503` en la sesión de prueba. El comando terminó correctamente al indicar el MBID confirmado. Las pruebas sintéticas cubren la selección estándar por texto, las dos consultas del catálogo, los duplicados, la caché y los reintentos.
+- El informe privado mide cobertura por género de referencia y distingue etiquetas de grabación, lanzamiento y artista. La prueba solo cubre una referencia. La curaduría final, la disponibilidad en el servicio de destino y la preferencia contra ediciones censuradas se comprueban en sus etapas respectivas.
+- El cliente amplió de tres a ocho los intentos ante fallos transitorios y conserva `--mbid` como alternativa a la búsqueda por texto. Cuando tampoco se pueda resolver la referencia con la ficha pública, el [README explica el cruce local con DuckDB](README.md#buscar-un-mbid-con-el-csv-de-musicbrainz) y enlaza el [índice oficial de descargas](https://data.metabrainz.org/pub/musicbrainz/canonical_data/). Si en el futuro se usa para todo el historial, medir la cobertura y revisar las versiones ambiguas antes de reutilizar sus MBID.
+
+### QA del hito 4
+
+Se corrigieron los cuatro casos reproducidos por QA.
+
+- Un título abreviado con crédito compatible queda como `possible_version`. Una coincidencia de título con un artista distinto puede seguir siendo candidata nueva.
+- Un ISRC compartido activa la revisión de las fichas. Si los MBID siguen siendo distintos o el proveedor falla, se conservan ambas versiones, incluida una variante de la referencia.
+- La consulta se detiene antes de pedir recomendaciones si la ficha del `--mbid` corresponde a otro título o crédito.
+- El cliente valida las respuestas de catálogo antes de guardarlas y al leer entradas anteriores. Una entrada inválida se ignora y puede reemplazarse con una respuesta válida.
+
+Pasaron las 14 pruebas automatizadas. En la base privada abierta en solo lectura, «Sunflower» con título corto y crédito compatible quedó como `possible_version`.
+
+La validación en vivo completó la búsqueda por título y artista con «Die for You». «Do I Wanna Know?» y «Around the World» tenían varias coincidencias por texto y se probaron con el MBID de sus grabaciones de álbum. Cada repetición reutilizó la caché con cero llamadas HTTP. Estos conteos corresponden a las respuestas de esa sesión y pueden variar entre consultas en vivo.
+
+| Referencia | Fichas resueltas | Sin coincidencia en el historial | De esas, con etiquetas de grabación |
+|---|---:|---:|---:|
+| Joji | 8 | 5 | 0 |
+| Arctic Monkeys | 8 | 4 | 2 |
+| Daft Punk | 8 | 5 | 1 |
+
+ListenBrainz también devolvió respuestas inválidas de forma intermitente. El comando informó el error y una ejecución posterior completó el flujo. La disponibilidad en el destino y las reservas para completar el cupo se validarán en los hitos de generación y publicación.
+
 ## 10. Registro de decisiones
 
 | Hito | Motivo | Decisión y revisión pendiente |
@@ -396,5 +425,6 @@ Esta mejora se evalúa después del piloto y su adopción queda a criterio del u
 | Modelo de ejecución | Se busca una experiencia sencilla para uso personal. | Una conversación por defecto. Evaluar API de IA por autonomía, aplicación web o volumen demostrado. |
 | Hitos 1 y 2 | Reimportación y motivos comprobados con la exportación local. | Persistir eventos y un manifiesto de archivos de origen. Calcular las métricas al consultar para permitir cortes reproducibles. La equivalencia entre servicios queda en el hito 8. |
 | Hito 3 | Los rankings y las sugerencias de sesión responden a objetivos distintos. | Mantener días ponderados por recencia como referencia general. Evaluar hasta cinco vecinos cuando haya pista inicial y evidencia suficiente. |
+| Hito 4 | Cuatro casos de QA corregidos y tres estilos comprobados en vivo. | Confirmar equivalencias por identidad de grabación, retener versiones dudosas y validar respuestas al leer y guardar caché. La cobertura de etiquetas de grabación sigue siendo irregular. |
 
 Al cerrar cada hito, actualizar su estado y añadir una fila con fecha, decisión, evidencia, restricciones pendientes y referencia al cambio. Conservar mediciones, ejemplos personales y reportes de cada ejecución bajo `data/`. El roadmap documenta el comportamiento compartido del proyecto.
