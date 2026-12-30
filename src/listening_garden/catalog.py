@@ -89,7 +89,8 @@ def valid_response(service: str, path: str, body: object) -> bool:
         return bool((lead.get("name") or "").strip() and mbid((lead.get("artist") or {}).get("id")))
     if service == "listenbrainz" and path.startswith("lb-radio/artist/"):
         return all(isinstance(group, list) and all(
-            optional_fields(row, recording_mbid=str) for row in group
+            isinstance(row, dict) and mbid(row.get("recording_mbid")) is not None
+            for row in group
         ) for group in body.values())
     if service == "listenbrainz" and path == "metadata/recording/":
         return all(item is None or valid_metadata(item) for item in body.values())
@@ -114,7 +115,8 @@ class CatalogClient:
         self.cache_hits = 0
         self.http_requests = 0
 
-    def get(self, service: str, path: str, **parameters: str | int) -> dict:
+    def get(self, service: str, path: str, *, cache_only: bool = False,
+            **parameters: str | int) -> dict:
         base = MUSICBRAINZ if service == "musicbrainz" else LISTENBRAINZ
         url = f"{base}/{path}?{urlencode(parameters, quote_via=quote)}"
         cache_key = f"{base}/{path}?{urlencode(sorted(parameters.items()))}"
@@ -130,6 +132,9 @@ class CatalogClient:
                 return cached["body"]
         except (FileNotFoundError, ValueError):
             pass
+
+        if cache_only:
+            raise CatalogError(f"{service}: no hay una ficha válida en caché.")
 
         request = Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
         for attempt in range(MAX_ATTEMPTS):

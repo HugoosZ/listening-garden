@@ -209,22 +209,23 @@ def merge_equivalent(client: CatalogClient, candidates: list[dict], seed: dict,
     collisions = set().union(*(ids for ids in by_isrc.values() if len(ids) > 1))
 
     groups = defaultdict(list)
+    confirmed = {}
     catalog_unavailable = False
     for item in candidates:
         identity = item["mbid"]
-        if identity in collisions and not catalog_unavailable:
+        if identity in collisions:
             try:
                 recording = client.get("musicbrainz", f"recording/{identity}", fmt="json",
-                                       inc="artist-credits+genres+isrcs")
+                                       inc="artist-credits+genres+isrcs",
+                                       cache_only=catalog_unavailable)
             except CatalogError as error:
-                # Un 404 afecta solo a esta ficha. Ante otros fallos, conservamos las pendientes.
-                catalog_unavailable = error.status != 404
+                # Un 404 afecta solo a esta ficha. Tras otros fallos aún se puede leer la caché.
+                catalog_unavailable = catalog_unavailable or error.status != 404
             else:
-                identity = mbid(recording["id"])
-                item["disambiguation"] = recording.get("disambiguation") or None
-                if identity in history.recordings:
-                    item["history_status"] = "known"
-                    item["history_evidence"] = "musicbrainz_recording_id"
+                resolved_id = mbid(recording["id"])
+                if resolved_id not in confirmed or resolved_id == identity:
+                    confirmed[resolved_id] = recording
+                identity = resolved_id
         if identity != seed["mbid"]:
             groups[identity].append(item)
     merged = []
@@ -242,6 +243,21 @@ def merge_equivalent(client: CatalogClient, candidates: list[dict], seed: dict,
             for variant in variants:
                 values.extend(value for value in variant[field] if value not in values)
             chosen[field] = values
+        if recording := confirmed.get(identity):
+            credits = recording["artist-credit"]
+            title, artist = recording["title"], credit_name(credits)
+            artist_names = [credit["name"] for credit in credits if credit.get("name")]
+            status, evidence = history.classify(identity, title, artist, artist_names,
+                                                set(chosen["spotify_uris"]))
+            chosen.update(title=title, artist=artist, disambiguation=recording.get("disambiguation") or None,
+                          artist_in_history=any(key(name) in history.artists for name in [artist, *artist_names]))
+            if status != "not_in_history" and (
+                chosen["history_status"] != "known" or evidence == "musicbrainz_recording_id"
+            ):
+                chosen.update(history_status=status, history_evidence=evidence)
+            if (chosen["history_status"] == "not_in_history" and key(artist) == key(seed["artist"])
+                    and song_key(title) == song_key(seed["title"])):
+                chosen.update(history_status="possible_version", history_evidence="same_song_as_seed")
         merged.append(chosen)
 
     heard = {(key(item["title"]), key(item["artist"]), code.upper())

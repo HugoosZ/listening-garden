@@ -11,7 +11,7 @@ from uuid import UUID
 
 from listening_garden.catalog import CatalogClient, CatalogError, MAX_ATTEMPTS
 from listening_garden.cli import main
-from listening_garden.discovery import History, merge_equivalent, resolve_seed
+from listening_garden.discovery import History, discovery_results, merge_equivalent, resolve_seed
 from test_garden import track
 
 
@@ -164,23 +164,97 @@ class DiscoveryTest(unittest.TestCase):
             self.assertEqual(client.cache_hits, 1)
             self.assertEqual(json.loads(entry.read_text())["body"], {"recordings": []})
 
-    def test_unavailable_recording_lookup_keeps_distinct_candidates(self):
+    def test_redirected_recording_is_checked_against_history(self):
         client = Mock()
-        client.get.side_effect = CatalogError("MusicBrainz: HTTP 503", status=503)
+        current = identity(4)
+        client.get.return_value = {
+            "id": current, "title": "Título actual",
+            "artist-credit": [{"name": "Nombre actual", "artist": {"id": identity(5)}}],
+        }
+        match = ("título actual", "nombre actual")
+        history = History({match}, {match}, {match}, set(), {"nombre actual"}, set(), set())
+        shared = {"title": "Título anterior", "artist": "Nombre anterior", "isrcs": ["CLABC2600001"],
+                  "disambiguation": None, "provenance": [], "tags": [], "spotify_uris": [],
+                  "history_status": "not_in_history", "artist_in_history": False}
+        candidates = [{**shared, "mbid": identity(n)} for n in (1, 2)]
+        seed = {**shared, "mbid": identity(3), "title": "Referencia"}
+
+        resolved, = merge_equivalent(client, candidates, seed, history)
+
+        self.assertEqual(resolved["mbid"], current)
+        self.assertEqual(resolved["equivalent_mbids"], [identity(1), identity(2)])
+        self.assertEqual((resolved["title"], resolved["artist"]), ("Título actual", "Nombre actual"))
+        self.assertEqual(resolved["history_status"], "known")
+        self.assertEqual(resolved["history_evidence"], "title_and_artist")
+        self.assertTrue(resolved["artist_in_history"])
+
+        history.titles.clear()
+        candidates[0].update(history_status="known", history_evidence="musicbrainz_recording_id")
+        resolved, = merge_equivalent(client, candidates, seed, history)
+        self.assertEqual(resolved["history_status"], "known")
+        self.assertEqual(resolved["history_evidence"], "musicbrainz_recording_id")
+
+    def test_unavailable_recording_lookup_preserves_cached_equivalences(self):
         shared = {"title": "Nueva", "artist": "Uno", "isrcs": ["CLABC2600001"],
                   "disambiguation": None, "provenance": [], "tags": [], "spotify_uris": []}
         known = {**shared, "mbid": identity(1), "history_status": "known", "history_evidence": "spotify_id"}
         candidate = {**shared, "mbid": identity(2), "history_status": "not_in_history"}
         seed = {**shared, "mbid": identity(3), "history_status": "not_in_history"}
         history = History(set(), set(), set(), set(), set(), set(), set())
+        cached_title = {**candidate, "title": "Otra pista", "isrcs": ["CLABC2600002"]}
+        candidates = [known, candidate, *({**cached_title, "mbid": identity(n)} for n in (4, 5))]
+        recording = {"id": identity(5), "title": "Otra pista",
+                     "artist-credit": [{"name": "Uno", "artist": {"id": identity(6)}}]}
+        unavailable = HTTPError("https://musicbrainz.org", 503, "error", {"Retry-After": "60"}, BytesIO())
 
-        resolved = merge_equivalent(client, [known, candidate], seed, history)
+        with TemporaryDirectory() as directory, patch("listening_garden.catalog.sleep"):
+            cache = Path(directory)
+            with patch("listening_garden.catalog.urlopen",
+                       side_effect=lambda *args, **kwargs: BytesIO(json.dumps(recording).encode())):
+                client = CatalogClient(cache)
+                for value in (4, 5):
+                    client.get("musicbrainz", f"recording/{identity(value)}", fmt="json",
+                               inc="artist-credits+genres+isrcs")
+            client = CatalogClient(cache)
+            with patch("listening_garden.catalog.urlopen", side_effect=unavailable) as request:
+                resolved = merge_equivalent(client, candidates, seed, history)
+                request.assert_called_once()
+            self.assertEqual(client.cache_hits, 2)
 
-        self.assertEqual([item["mbid"] for item in resolved], [identity(1), identity(2)])
-        self.assertEqual([item["equivalent_mbids"] for item in resolved], [[], []])
+        self.assertEqual([item["mbid"] for item in resolved], [identity(1), identity(2), identity(5)])
+        self.assertEqual([item["equivalent_mbids"] for item in resolved], [[], [], [identity(4)]])
         self.assertEqual(resolved[1]["history_status"], "possible_version")
         self.assertEqual(resolved[1]["history_evidence"], "shared_isrc_with_history_match")
-        client.get.assert_called_once()
+
+    def test_radio_rejects_invalid_mbid_rows_and_caches_empty_results(self):
+        artist = identity(1)
+        with TemporaryDirectory() as directory, patch("listening_garden.catalog.sleep"):
+            cache = Path(directory)
+            client = CatalogClient(cache)
+            for row in ({}, {"recording_mbid": None}, {"recording_mbid": "inválido"}):
+                with self.subTest(row=row):
+                    invalid = {artist: [row]}
+                    response = BytesIO(json.dumps(invalid).encode())
+                    with patch("listening_garden.catalog.urlopen", return_value=response):
+                        with self.assertRaisesRegex(CatalogError, "respuesta de catálogo inválida"):
+                            discovery_results(client, artist, "medium", 3, 2)
+                    self.assertEqual(list(cache.iterdir()), [])
+
+            with patch("listening_garden.catalog.urlopen", return_value=BytesIO(b'{}')) as request:
+                self.assertEqual(discovery_results(client, artist, "medium", 3, 2), {})
+                request.assert_called_once()
+            entry, = cache.iterdir()
+            entry.write_text(json.dumps({"body": invalid, "saved_at": time()}))
+
+            client = CatalogClient(cache)
+            empty = {artist: []}
+            response = BytesIO(json.dumps(empty).encode())
+            with patch("listening_garden.catalog.urlopen", return_value=response) as request:
+                for _ in range(2):
+                    self.assertEqual(discovery_results(client, artist, "medium", 3, 2), {})
+                request.assert_called_once()
+            self.assertEqual(client.cache_hits, 1)
+            self.assertEqual(json.loads(entry.read_text())["body"], empty)
 
     def test_temporary_http_errors_are_retried_and_hard_failures_are_not_cached(self):
         def error(code, delay=None):
