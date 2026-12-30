@@ -2,7 +2,7 @@
 
 **Objetivo.** Convertir las exportaciones personales de escucha en playlists que cada persona pueda explicar, ajustar y llevar a su servicio de música. El primer caso de uso es recuperar música propia y dosificar los descubrimientos. La preparación corre localmente, una vez por entrega de datos. Cada pedido reutiliza el perfil.
 
-**Estado del proyecto.** La importación de Spotify, el perfil, la lista histórica y la evaluación reproducible están implementados y validados. El descubrimiento tiene un primer piloto funcional. El [README](README.md) documenta los comandos disponibles. Los ejemplos del roadmap son ficticios y las casillas distinguen lo comprobado de las funciones pendientes.
+**Estado del proyecto.** La importación de Spotify, el perfil, la lista histórica y la evaluación reproducible están implementados y validados. El hito de enriquecimiento y descubrimiento se cerró con el piloto validado. El [README](README.md) documenta los comandos disponibles. Los ejemplos del roadmap son ficticios y las casillas distinguen lo comprobado de las funciones pendientes.
 
 ## 1. Qué debería poder pedir una persona
 
@@ -197,7 +197,9 @@ Los temas recurrentes son una cola de prioridad. No se exige clasificar esa cola
 
 **Clasificación de novedad.** Separar «registrada», «solo exposición breve», «conocida», «olvidada», «sin registro de este artista conocido» y «sin registro de un artista nuevo». La etiqueta de novedad se calcula sobre todas las fuentes importadas a la fecha de corte, incluyendo exposiciones breves para el modo estricto. Una versión remasterizada requiere comprobar si se trata de la misma grabación. Documentar la cobertura de las fuentes. «Sin registro» no garantiza que la persona jamás haya oído la canción.
 
-**Identidad y duplicados.** Aplicar la regla por código. Un mismo MBID de grabación cuenta una vez aunque aparezca en varios álbumes, ediciones o resultados de búsqueda. Conservar la procedencia de cada resultado y las opciones de publicación. Si los MBID difieren o faltan, usar ISRC y otros metadatos compatibles como evidencia de equivalencia. Título, artista o duración parecida por sí solos dejan el caso pendiente. Conservar por separado las mezclas, versiones en vivo y ediciones censuradas cuando cambie el audio. Para descubrimiento estricto, tratar las variantes identificadas de una canción conocida como conocidas a nivel de canción.
+**Identidad y duplicados.** Aplicar la regla por código. Un mismo MBID de grabación cuenta una vez aunque aparezca en varios álbumes, ediciones o resultados de búsqueda. Conservar la procedencia de cada resultado y las opciones de publicación. Si los MBID difieren o faltan, usar ISRC y otros metadatos compatibles como evidencia de equivalencia. Título, artista o duración parecida por sí solos dejan el caso pendiente. Conservar por separado las mezclas, versiones en vivo y ediciones censuradas cuando cambie el audio.
+
+**Remixes y modo estricto.** Un remix puede contar como descubrimiento si es una grabación distinta y no aparece en el historial importado, aunque ya se haya escuchado la versión original. En modo estricto, el cupo se reserva para canciones sin registro de ninguna de sus versiones, así que el remix de una canción conocida queda fuera. Una reedición con el mismo audio cuenta como la misma grabación. Las equivalencias dudosas quedan pendientes de revisión.
 
 ## 6. Un pedido, varias listas
 
@@ -350,7 +352,7 @@ En una etapa posterior cruzar solo pistas publicadas con escuchas posteriores a 
 | [x] | 1. Importación local | `garden prepare` concilia totales por tipo y omite campos de conexión. La reimportación real coincidió con la primera carga y las huellas de los archivos originales coincidieron antes y después. Las pruebas sintéticas cubren solapamiento, multiplicidad y entrega corrupta. |
 | [x] | 2. Perfil y primera lista histórica | `garden profile` distingue rachas, persistencia y exposición breve. `garden forgotten` produjo una lista de 30 pistas y se comprobó cada motivo contra los eventos importados. Las pruebas sintéticas cubren los patrones, las fechas de corte y la actividad de otra grabación del mismo artista. |
 | [x] | 3. Evaluación reproducible | `garden evaluate` ejecuta A y B por corte, guarda un informe privado y registra los parámetros utilizados. La validación usa tres cortes del piloto y una ventana parcial posterior. |
-| [x] | 4. Enriquecimiento y descubrimiento | `garden discover` recupera metadatos con procedencia, reutiliza caché y contrasta candidatas con el historial. Se comprobó la búsqueda por título y artista en vivo con una referencia y se midió la cobertura con referencias de tres estilos. |
+| [x] | 4. Enriquecimiento y descubrimiento | `garden discover` recupera metadatos con procedencia, reutiliza caché y contrasta candidatas con el historial. Hito cerrado tras la revisión final del fix. Se comprobó en vivo la búsqueda por título y artista y una consulta ampliada de 30 grabaciones. |
 | [ ] | 5. Generación de lotes | Una receta genera varias listas con cupos exactos o explica faltantes. Comparar lotes de 3 y 10, orden inverso, calidad de la peor lista y repeticiones permitidas frente a exclusividad estricta. Validar por código. |
 | [ ] | 6. Agente y reanudación | Con instrucciones compartidas y un único pedido, el usuario puede interrumpir el flujo y retomarlo desde otro chat sin repetir trabajo confirmado. |
 | [ ] | 7. Resolución y publicación | Verificar éxito completo, omisión, versión ambigua, reintento y lectura incompleta. Informar por destino con resumen y solo excepciones. La prueba manual previa en ambas apps acredita el flujo de interfaz con una pista. Falta validar la integración del proyecto. |
@@ -412,6 +414,8 @@ La validación en vivo completó la búsqueda por título y artista con «Die fo
 
 ListenBrainz también devolvió respuestas inválidas de forma intermitente. El comando informó el error y una ejecución posterior completó el flujo. La disponibilidad en el destino y las reservas para completar el cupo se validarán en los hitos de generación y publicación.
 
+**Cierre del hito 4.** En la revisión final del fix `a8a49c4` pasaron las 16 pruebas automatizadas. Se verificó que el cruce con el historial se recalcula con el título y el crédito de la ficha confirmada, que un `503` permite seguir consultando las fichas válidas de la caché y que la radio rechaza filas con MBID inválido. En vivo se resolvieron 7 de 8 fichas con la búsqueda por título y artista y 30 de 30 con la consulta ampliada. Ambas repeticiones conservaron el informe con cero solicitudes HTTP.
+
 ## 10. Registro de decisiones
 
 | Hito | Motivo | Decisión y revisión pendiente |
@@ -425,6 +429,6 @@ ListenBrainz también devolvió respuestas inválidas de forma intermitente. El 
 | Modelo de ejecución | Se busca una experiencia sencilla para uso personal. | Una conversación por defecto. Evaluar API de IA por autonomía, aplicación web o volumen demostrado. |
 | Hitos 1 y 2 | Reimportación y motivos comprobados con la exportación local. | Persistir eventos y un manifiesto de archivos de origen. Calcular las métricas al consultar para permitir cortes reproducibles. La equivalencia entre servicios queda en el hito 8. |
 | Hito 3 | Los rankings y las sugerencias de sesión responden a objetivos distintos. | Mantener días ponderados por recencia como referencia general. Evaluar hasta cinco vecinos cuando haya pista inicial y evidencia suficiente. |
-| Hito 4 | Cuatro casos de QA corregidos y tres estilos comprobados en vivo. | Confirmar equivalencias por identidad de grabación, retener versiones dudosas y validar respuestas al leer y guardar caché. La cobertura de etiquetas de grabación sigue siendo irregular. |
+| Hito 4 | Cerrado el 29 de diciembre de 2026. QA final del fix `a8a49c4` con 16 pruebas y una consulta ampliada de 30/30 fichas. | Confirmar equivalencias por identidad de grabación y retener versiones dudosas. Un remix sin registro puede contar como descubrimiento fuera del modo estricto. La cobertura de etiquetas de grabación sigue siendo irregular. |
 
 Al cerrar cada hito, actualizar su estado y añadir una fila con fecha, decisión, evidencia, restricciones pendientes y referencia al cambio. Conservar mediciones, ejemplos personales y reportes de cada ejecución bajo `data/`. El roadmap documenta el comportamiento compartido del proyecto.
