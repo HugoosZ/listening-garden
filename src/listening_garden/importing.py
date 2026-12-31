@@ -10,6 +10,17 @@ import duckdb
 from . import spotify
 
 
+def manifest_fingerprint(db: duckdb.DuckDBPyConnection) -> str | None:
+    fingerprint, = db.execute("""
+        SELECT sha256(to_json(list(struct_pack(
+            source := source, filename := filename, fingerprint := sha256,
+            importer_version := importer_version
+        ) ORDER BY source, filename))::VARCHAR)
+        FROM import_files
+    """).fetchone()
+    return fingerprint
+
+
 SOURCES = {"spotify": spotify}
 IMPORTER_VERSION = 1
 CATEGORIES = ("track", "episode", "audiobook", "unidentified", "invalid")

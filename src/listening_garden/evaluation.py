@@ -8,6 +8,7 @@ from math import fsum, log2, sqrt
 
 import duckdb
 
+from .importing import manifest_fingerprint
 from .profile import HALF_LIFE_DAYS, HISTORY, RECENT_ORDER, TRACK_STATS
 
 
@@ -203,13 +204,7 @@ def evaluate(db: duckdb.DuckDBPyConnection, cutoff: date, through: date, min_ms:
         GROUP BY recording_id
         HAVING count(DISTINCT played_at::DATE) >= ?
     """, [test_start, through, min_ms, RETURN_DAYS]).fetchall()}
-    snapshot, = db.execute("""
-        SELECT sha256(to_json(list(struct_pack(
-            source := source, filename := filename, fingerprint := sha256,
-            importer_version := importer_version
-        ) ORDER BY source, filename))::VARCHAR)
-        FROM import_files
-    """).fetchone()
+    snapshot = manifest_fingerprint(db)
 
     neighbors = learn_neighbors(read_plays(db, first_day, cutoff, min_ms))
     session_results = evaluate_sessions(

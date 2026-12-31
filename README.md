@@ -76,6 +76,47 @@ Si el agente tampoco puede resolver la referencia mediante la ficha pública, pu
 
 Con DuckDB, compara `recording_name` y `artist_credit_name` con el título y el crédito de la referencia. Usa `release_name` si conoces el lanzamiento. Si la coincidencia identifica la versión solicitada, pasa el `recording_mbid` a `garden discover --mbid` junto al título y el artista. Si quedan varias versiones plausibles, conserva las opciones para revisión. El CSV ofrece grabaciones canónicas con cobertura variable para mezclas y ediciones específicas. El cruce se hace localmente y las consultas de descubrimiento siguen usando la caché o el proveedor. [Columnas y alcance del CSV](https://musicbrainz.org/doc/Canonical_MusicBrainz_data)
 
+## Probar una playlist de 30 pistas
+
+Prepara una receta JSON con `references` y `styles`. Cada referencia lleva `title`, `artist` y `style`, y puede incluir un `mbid` confirmado. Usa al menos dos artistas distintos. En `styles`, cada nombre de estilo apunta a una lista de etiquetas equivalentes. Puedes indicar `known_artists` para acotar las favoritas por artista y `exclude_mbids` para omitir grabaciones concretas.
+
+```sh
+.venv/bin/garden capture-discovery --recipe data/pilot/receta.json \
+  --output data/pilot/captura.json
+.venv/bin/garden pilot --recipe data/pilot/receta.json --capture data/pilot/captura.json \
+  --known 24 --new 6 --reserves 2 --budget 5 --min-style-scope release_group \
+  --output data/pilot/playlist.json
+```
+
+`capture-discovery` consulta los catálogos y guarda los resultados de los tres tamaños de búsqueda por referencia. `pilot` compara las estrategias sin conexión sobre la misma captura y la misma entrega del historial. El presupuesto es un máximo de consultas de **radio por estrategia**. El costo de preparar la captura, incluidos los reintentos y las fichas de metadatos, se informa aparte.
+
+Las conocidas se ordenan por recencia ponderada y requieren escuchas de al menos 30 s en tres días distintos. Las nuevas requieren ausencia de una coincidencia conocida o dudosa en el historial y alguna etiqueta compatible con la receta. Por defecto basta una etiqueta de artista. Con `--min-style-scope release_group` se exige evidencia de grabación o grupo de lanzamiento. El informe guarda los cupos logrados, las reservas, el resultado de cada ronda y la lista propuesta. La disponibilidad de las pistas queda pendiente de verificar en el servicio de destino.
+
+## Armar varias playlists en conjunto
+
+`garden batch` recibe una receta JSON con `playlists`. Cada entrada tiene `name`, `known` y `discoveries`. Las candidatas conocidas llevan `title` y `artist`. Los descubrimientos llevan `mbid` y se verifican contra las capturas de `capture-discovery`. Cada candidata incluye `fit` de 1 a 5 y `reason` para justificar su encaje en esa playlist.
+
+```sh
+.venv/bin/garden batch --recipe data/pilot/lote-receta.json \
+  --capture data/pilot/captura.json --known 24 --new 6 \
+  --output data/pilot/lote.json
+```
+
+Cuando dejas la política de repetición en automático, `garden batch` usa el tamaño del pedido.
+
+| Cantidad de playlists | Política automática |
+|---|---|
+| 1 | Selección local con la heurística. |
+| 2–3 | Exclusividad. Usa CP-SAT si está disponible. |
+| 4–9 | Empieza con exclusividad y la heurística. Si quedan vacantes o la peor lista conserva menos del 97 % de su puntaje independiente, intenta mejorar con CP-SAT. Si persiste el problema, considera hasta dos apariciones si gana cupos o mejora el puntaje de la peor lista con los mismos cupos. |
+| 10 o más | Usa la heurística y admite hasta dos apariciones. |
+
+Una preferencia explícita prevalece sobre el tamaño. Usa `--max-lists-per-recording 1` para exigir exclusividad o `--max-lists-per-recording 2` para permitir repeticiones. También puedes indicarlo en `limits.max_lists_per_recording` en la receta JSON. El argumento de la CLI tiene prioridad si se proporcionan ambos. Las apariciones repetidas requieren un encaje de al menos 4 de 5 en cada lista y reciben una penalización de medio punto.
+
+Para activar CP-SAT, instala el extra opcional con `.venv/bin/python -m pip install -e '.[solver]'`. En modo exclusivo puede usarse también para un lote grande por petición explícita. Si el solver falta o no entrega una solución al menos tan buena en tres segundos, se conserva la solución heurística con los mismos límites.
+
+El informe local incluye las canciones, la política y el asignador efectivos, los cupos sin cubrir, las repeticiones y el puntaje de cada playlist frente a su propia selección independiente. El puntaje se calcula con los valores editoriales de la receta. La disponibilidad en el servicio de destino queda pendiente de verificar.
+
 ## Pruebas sintéticas
 
 ```sh

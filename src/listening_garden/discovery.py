@@ -276,6 +276,12 @@ def discover(db: duckdb.DuckDBPyConnection, client: CatalogClient, *, title: str
              selected_id: str | None, mode: str, max_artists: int, max_recordings: int) -> dict:
     history = History.read(db)
     seed = resolve_seed(client, title, artist, selected_id)
+    return discover_from_seed(history, client, seed, mode=mode, max_artists=max_artists,
+                              max_recordings=max_recordings)
+
+
+def discover_from_seed(history: History, client: CatalogClient, seed: dict, *, mode: str,
+                       max_artists: int, max_recordings: int) -> dict:
     credits = seed["artist-credit"]
     artist_id = mbid((credits[0].get("artist") or {}).get("id"))
     if artist_id is None:

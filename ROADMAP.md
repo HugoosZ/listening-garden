@@ -195,6 +195,24 @@ Los temas recurrentes son una cola de prioridad. No se exige clasificar esa cola
 
 **Ejemplo de R&B/soul y pop.** Para un pedido de 30 pistas con 20 % de novedad, buscar 24 conocidas y seis sin registro. Elegir inicialmente de tres a cinco referencias por estilo, procurando cubrir distintos artistas y épocas. Consultar canciones relacionadas mediante Last.fm si se dispone de acceso, o buscar artistas y discografías con MusicBrainz y LB Radio de ListenBrainz. Esta segunda vía parte del artista y necesita un filtro posterior por estilo. Excluir coincidencias con el historial del cupo nuevo. Puntuar cada descubrimiento contra las referencias, verificar su identidad y conservar el motivo. Las referencias se pueden reutilizar aunque no entren en la selección final.
 
+### Ampliación por rondas
+
+El hito 4 permite ajustar cada consulta manualmente con `--max-artists` y `--per-artist`. El hito 5 automatizará la decisión de hacer otra ronda cuando falten descubrimientos o reservas. Por ejemplo, si el pedido requiere seis descubrimientos y solo hay una pista elegible, quedan cinco cupos por cubrir. La radio parte del artista, por lo que cambiar de canción dentro del mismo artista con los mismos parámetros equivale a pedir la misma consulta.
+
+**Reglas candidatas del hito 5.** Los incrementos, umbrales y tamaños de reserva son ejemplos para comparar. La lista queda abierta a otras reglas y a combinar las que funcionen bien.
+
+| Señal observada | Acción candidata |
+|---|---|
+| Varios artistas encajan, pero cada uno aporta pocas pistas elegibles. | Pedir más pistas por artista con `--per-artist`, por ejemplo de 2 a 4. |
+| Muchas pistas encajan, pero el límite por artista deja varias fuera. | Explorar más artistas relacionados con `--max-artists`, por ejemplo de 3 a 5. |
+| Una ampliación aporta pocas pistas elegibles porque repite resultados o trae pistas de estilos distintos del pedido. | Probar una referencia de otro artista que represente el estilo buscado. |
+| Quedan cupos de un estilo y otro estilo ya tiene suficientes opciones. | Priorizar referencias del estilo con el mayor faltante. |
+| Se necesita una estrategia simple para comparar. | Alternar referencias de artistas distintos con parámetros fijos hasta cubrir el cupo o agotar el presupuesto. |
+
+Medir por ronda cuántas candidatas únicas pasaron los filtros de historial, estilo y variedad. Registrar aparte las repetidas, las que se desvían del pedido y las que carecen de evidencia suficiente sobre su estilo. Comparar estrategias con los mismos pedidos y presupuesto de consultas, usando las mismas respuestas guardadas cuando sea posible. Revisar cuántos cupos cubre cada estrategia, cuántas consultas consume y qué variedad logra. Se puede probar una reserva fija, por ejemplo dos pistas adicionales para seis descubrimientos, o una reserva proporcional al cupo. Elegir la política con los resultados del piloto.
+
+Cuando se incorpore la verificación del destino, una grabación ausente deja el cupo libre antes de publicar y puede cubrirse con una reserva que cumpla el pedido. Para cambios de disponibilidad al momento del envío rige la política `on_unavailable: skip`. Si se agota el presupuesto, informar cuántos descubrimientos faltan para respetar la proporción solicitada.
+
 **Clasificación de novedad.** Separar «registrada», «solo exposición breve», «conocida», «olvidada», «sin registro de este artista conocido» y «sin registro de un artista nuevo». La etiqueta de novedad se calcula sobre todas las fuentes importadas a la fecha de corte, incluyendo exposiciones breves para el modo estricto. Una versión remasterizada requiere comprobar si se trata de la misma grabación. Documentar la cobertura de las fuentes. «Sin registro» no garantiza que la persona jamás haya oído la canción.
 
 **Identidad y duplicados.** Aplicar la regla por código. Un mismo MBID de grabación cuenta una vez aunque aparezca en varios álbumes, ediciones o resultados de búsqueda. Conservar la procedencia de cada resultado y las opciones de publicación. Si los MBID difieren o faltan, usar ISRC y otros metadatos compatibles como evidencia de equivalencia. Título, artista o duración parecida por sí solos dejan el caso pendiente. Conservar por separado las mezclas, versiones en vivo y ediciones censuradas cuando cambie el audio.
@@ -221,7 +239,7 @@ limits:
   max_tracks_per_artist_per_list: 2
   max_tracks_per_album_per_list: 2
   max_tracks_per_artist_in_batch: 6
-  max_lists_per_recording: 2
+  max_lists_per_recording: 2  # Ejemplo de límite explícito. Omitir para usar el modo automático.
   prefer_unique_recordings: true
 engine:
   strategy: auto
@@ -238,7 +256,7 @@ Modos iniciales de novedad sugeridos para el pedido. Biblioteca 0 %, familiar 10
 
 Separar tres tareas. El agente trabaja con un resumen y una selección corta por estilo. El motor asigna IDs entre todas las listas usando las puntuaciones de cada una. El agente puede afinar la secuencia por lista y el código vuelve a validar el lote. Evitar enviar todas las candidatas de diez listas en un único prompt.
 
-Las referencias musicales se comparten libremente. Dentro de una playlist evitar siempre duplicados. Entre listas distintas, preferir una sola aparición y penalizar la segunda. El máximo de dos en el YAML es un valor de prueba. Si el usuario pide exclusividad, fijar `max_lists_per_recording: 1`. No relajar un límite explícito sin consultarlo.
+Las referencias musicales se comparten libremente. Dentro de una playlist se evita repetir grabaciones. Entre listas distintas, cada aparición adicional requiere encaje alto en todas las listas que usen la canción y se penaliza. La política automática depende del tamaño del lote. Una preferencia explícita de repetición prevalece sobre ese valor por defecto. [Política y validación](#política-automática-de-repetición-y-asignación)
 
 1. **Estimar viabilidad.** Contar candidatos por género, novedad y artista tras aplicar las exclusiones. Con diez listas de 30 al 10 % se necesitan 270 conocidas y 30 nuevas distintas si se prohíben repeticiones. Para porcentajes fraccionarios, redondear el total del lote y distribuir el resto entre listas. Así, 15 % de 300 equivale a 45 descubrimientos, cinco listas con cuatro y cinco con cinco.
 2. **Puntuar por lista.** Combinar afinidad personal, adecuación al estilo y señales de los temas de referencia. Mantener por separado el puntaje de una pista conocida y el de una inédita. Penalizar saturación y concentración de artistas solo donde corresponda.
@@ -250,7 +268,7 @@ Al repetir una publicación, consultar primero el ID remoto y el progreso guarda
 
 **Comprobar la calidad con 3 y 10 listas.** Generar primero la mejor selección independiente de cada estilo respetando los límites internos. Comparar la puntuación de cada lista conjunta con su propia referencia independiente. Si los puntajes son positivos, medir la proporción conservada y revisar especialmente la peor lista. Favorecer primero la calidad de la más perjudicada, luego la suma del lote y la variedad. Comparar solapamiento, tiempo y cuota consumida, e invertir el orden de los pedidos para detectar si las últimas listas quedan sistemáticamente perjudicadas. Contrastar los resultados con una revisión musical de muestras.
 
-**CP-SAT, si la heurística resulta insuficiente.** El solucionador de OR-Tools trabaja con variables y restricciones enteras. Crear una variable binaria por par válido de grabación y lista. Un 1 significa incluirla. Para 30 pistas con 20 % de novedad, la suma de las variables de la lista debe ser 30 y la de las nuevas debe ser seis. Limitar también las sumas por artista y grabación. Escalar las puntuaciones a enteros y optimizar la calidad con las penalizaciones acordadas. El orden de reproducción se resuelve después. Distinguir solución factible, óptimo demostrado, inviabilidad demostrada y búsqueda inconclusa por límite de tiempo. [Guía de CP-SAT](https://developers.google.com/optimization/cp/cp_solver)
+**CP-SAT para exclusividad.** El solucionador de OR-Tools crea una variable binaria por par válido de grabación y lista. Un 1 significa incluirla. Los cupos solicitados, por ejemplo 24 conocidas y 6 descubrimientos, son máximos. El solver maximiza los cupos cubiertos y luego el encaje de la peor lista y el puntaje total. Respeta los topes por artista, álbum y grabación. Si se agota el tiempo, se conserva la mejor solución encontrada bajo los mismos límites. [Guía de CP-SAT](https://developers.google.com/optimization/cp/cp_solver)
 
 ### Publicación y verificación por destino
 
@@ -353,7 +371,7 @@ En una etapa posterior cruzar solo pistas publicadas con escuchas posteriores a 
 | [x] | 2. Perfil y primera lista histórica | `garden profile` distingue rachas, persistencia y exposición breve. `garden forgotten` produjo una lista de 30 pistas y se comprobó cada motivo contra los eventos importados. Las pruebas sintéticas cubren los patrones, las fechas de corte y la actividad de otra grabación del mismo artista. |
 | [x] | 3. Evaluación reproducible | `garden evaluate` ejecuta A y B por corte, guarda un informe privado y registra los parámetros utilizados. La validación usa tres cortes del piloto y una ventana parcial posterior. |
 | [x] | 4. Enriquecimiento y descubrimiento | `garden discover` recupera metadatos con procedencia, reutiliza caché y contrasta candidatas con el historial. Hito cerrado tras la revisión final del fix. Se comprobó en vivo la búsqueda por título y artista y una consulta ampliada de 30 grabaciones. |
-| [ ] | 5. Generación de lotes | Una receta genera varias listas con cupos exactos o explica faltantes. Comparar lotes de 3 y 10, orden inverso, calidad de la peor lista y repeticiones permitidas frente a exclusividad estricta. Validar por código. |
+| [x] | 5. Generación de lotes | Se validaron lotes de 3 y 10 listas de 30 pistas con repetición limitada, exclusividad y orden inverso. Se compararon la heurística y CP-SAT con las mismas candidatas, y las reglas de búsqueda en pop alternativo, hip hop y electrónica. |
 | [ ] | 6. Agente y reanudación | Con instrucciones compartidas y un único pedido, el usuario puede interrumpir el flujo y retomarlo desde otro chat sin repetir trabajo confirmado. |
 | [ ] | 7. Resolución y publicación | Verificar éxito completo, omisión, versión ambigua, reintento y lectura incompleta. Informar por destino con resumen y solo excepciones. La prueba manual previa en ambas apps acredita el flujo de interfaz con una pista. Falta validar la integración del proyecto. |
 | [ ] | 8. Otras fuentes y portabilidad | Con una exportación de Apple Music se valida su esquema, se incorporan eventos y se resuelven coincidencias entre servicios. Otra persona puede repetir el flujo con sus propios datos. |
@@ -416,6 +434,63 @@ ListenBrainz también devolvió respuestas inválidas de forma intermitente. El 
 
 **Cierre del hito 4.** En la revisión final del fix `a8a49c4` pasaron las 16 pruebas automatizadas. Se verificó que el cruce con el historial se recalcula con el título y el crédito de la ficha confirmada, que un `503` permite seguir consultando las fichas válidas de la caché y que la radio rechaza filas con MBID inválido. En vivo se resolvieron 7 de 8 fichas con la búsqueda por título y artista y 30 de 30 con la consulta ampliada. Ambas repeticiones conservaron el informe con cero solicitudes HTTP.
 
+### Primer piloto del hito 5
+
+- Se generó una playlist de 30 pistas con 24 conocidas y 6 descubrimientos a partir del historial real. Se eligió R&B alternativo y pop alternativo como contexto del piloto. Las conocidas se eligieron por recencia entre artistas preseleccionados, con un mínimo de tres días de escucha de al menos 30 segundos. La lista y sus reservas respetaron el límite de dos pistas por artista según el crédito normalizado.
+- Se guardaron 15 resultados de radio para cinco referencias y tres tamaños de consulta. La captura compartida costó 35 solicitudes HTTP y tuvo tres aciertos de caché. La comparación se reprodujo sin conexión con un máximo de cinco consultas de radio por estrategia. El costo en la tabla cuenta consultas de radio, cuyos tamaños de respuesta pueden diferir.
+- Cada estrategia empieza con las mismas dos consultas de referencia. Después decide si cambia de artista, amplía una consulta que ya aportó opciones o atiende el estilo con menos descubrimientos seleccionados. Las tres pruebas mantuvieron fijo el pedido de 24 conocidas y 6 descubrimientos. Se variaron las reservas y la evidencia mínima de estilo para observar qué pasa cuando dos consultas son insuficientes.
+
+| Regla candidata | 2 reservas, admite etiqueta de artista | 8 reservas, admite etiqueta de artista | 2 reservas, exige etiqueta de grabación o lanzamiento |
+|---|---:|---:|---:|
+| Alternar referencias con parámetros fijos | 2 | 4 | 5 |
+| Pedir más pistas por artista | 2 | 3 | 3 |
+| Pedir más artistas relacionados | 2 | 3 | 4 |
+| Cambiar de referencia si no aporta cupos | 2 | 3 | 3 |
+| Priorizar el estilo menos cubierto | 2 | 4 | 5 |
+
+Todas cubrieron el pedido y las reservas de cada escenario. En el caso base seleccionaron los mismos seis descubrimientos. Con evidencia de grabación o lanzamiento, pedir más pistas por artista y cambiar de referencia si no aporta eligieron la misma ampliación y completaron el cupo en tres consultas. Con ocho reservas, pedir más artistas también completó en tres consultas y sus seis descubrimientos quedaron concentrados en pop alternativo. El balance de subestilos se registró como observación, porque la receta no fijó un reparto obligatorio.
+
+Como política inicial de comparación se conserva la alternancia de referencias. Ampliar pistas por artista queda como candidata para cuando falten cupos con evidencia más fuerte. Los resultados provienen de una captura y un pedido con variaciones. La afinidad percibida al escuchar y la disponibilidad en el destino quedan pendientes. La receta, la captura y los informes se guardaron bajo `data/pilot/`. Pasaron las 16 pruebas automatizadas, incluidas las nuevas de comparación con presupuesto compartido, ausencia de relleno con candidatas débiles y reserva de cupos para conocidas.
+
+### Piloto de tres playlists del hito 5
+
+- `garden batch` valida candidatas de una receta editorial contra DuckDB y las capturas de descubrimiento. Asigna las pistas en conjunto, prioriza los cupos con menos opciones y prueba intercambios si quedan huecos. La receta de prueba evaluó el encaje de cada pista en su ambiente del 1 al 5. En este piloto, la segunda aparición requiere al menos 4 en ambas listas y recibe una penalización de medio punto.
+- Se probaron «Para llorar», «Manejo nocturno melancólico» y «Manejo nocturno motivado» con el historial real. Cada lista completó 24 conocidas y 6 descubrimientos, con un máximo de dos pistas por artista en cada lista. Las candidatas se revisaron editorialmente usando el historial y metadatos disponibles. El encaje subjetivo y la disponibilidad en el destino quedan por confirmar.
+- El lote con repetición limitada produjo 89 canciones distintas en 90 cupos. La única repetición fue «Die For You», con encaje de 5 en las dos listas melancólicas. En modo exclusivo se obtuvieron 90 canciones distintas y también se cubrieron todos los cupos.
+- Con repetición limitada, el peor puntaje del lote conservó el 100 % de la selección independiente según la receta. Con exclusividad, la lista melancólica de manejo conservó el 99,3 %. Invertir el orden de las tres listas reprodujo la selección con repetición limitada. Se conservaron las recetas y los resultados privados bajo `data/pilot/`.
+
+### Validación de diez playlists y comparación de asignadores
+
+- Tras integrar el cierre del hito 4, se reprocesaron las dos capturas anteriores y se añadieron referencias de urbano, hip hop, soul, indie y pop. Las cuatro capturas reunieron 60 consultas de radio resueltas. Se reutilizaron las tres recetas iniciales y se sumaron siete ambientes. Cada lista mantuvo el pedido de 24 conocidas y 6 descubrimientos.
+- La heurística y CP-SAT recibieron la misma receta, las mismas candidatas y los mismos topes por grabación, artista y álbum. Como referencia por lista se calculó su mejor selección independiente con CP-SAT. El porcentaje indica cuánto de ese puntaje editorial conserva la lista más afectada dentro del lote. Los tiempos incluyen el límite de 10 segundos por etapa del solver.
+
+| Restricción | Asignador | Cupos | Apariciones repetidas | Peor lista frente a su selección independiente | Tiempo (s) |
+|---|---|---:|---:|---:|---:|
+| Hasta dos apariciones | Heurística | 300 | 26 | 99,30 % | 0,73 |
+| Hasta dos apariciones | CP-SAT | 300 | 23 | 99,31 % | 10,87 |
+| Exclusividad | Heurística | 300 | 0 | 93,92 % | 0,64 |
+| Exclusividad | CP-SAT | 300 | 0 | 96,67 % | 11,08 |
+
+- Invertir el orden dio las mismas selecciones con ambos asignadores y ambas restricciones. CP-SAT demostró el máximo de cupos y el mejor piso de encaje bajo las restricciones, con precisión de 0,01 puntos porcentuales. La etapa de mejorar la suma de puntajes y las repeticiones terminó con una solución factible dentro del tiempo asignado. En este experimento se usó OR-Tools 9.15 en un entorno temporal. La integración opcional en la CLI se documenta a continuación.
+- Se repitió la comparación de reglas de búsqueda con el mismo presupuesto de cinco consultas por escenario. En hip hop, la regla fija y ampliar pistas por artista cubrieron seis descubrimientos y dos reservas en tres consultas. La ampliación aportó seis artistas distintos frente a cinco. En electrónica, la regla fija consiguió cinco descubrimientos y cero reservas en cuatro consultas. Ampliar pistas o artistas cubrió seis descubrimientos y dos reservas en tres consultas. Priorizar el estilo menos cubierto encontró seis artistas en cinco consultas, con cero reservas. Se conserva la regla fija como referencia para comparar, con la ampliación como candidata cuando falten cupos.
+- Los informes, las recetas y el comparador quedaron en `data/pilot/`. Los puntajes reflejan el encaje editorial de este piloto. La verificación por destino corresponde al hito 7.
+
+### Política automática de repetición y asignación
+
+- Con 2–3 listas se usa exclusividad y se prueba CP-SAT. Con 4–9 se parte con la heurística exclusiva. Si quedan cupos libres o el peor puntaje relativo cae por debajo del 97 %, se prueba el solver. Si persiste el problema, se consideran hasta dos apariciones y se acepta ese resultado solo si cubre más cupos o logra un mejor puntaje para la peor lista con los mismos cupos. El 97 % es un umbral inicial del piloto. Con 10 o más listas se usa la heurística con hasta dos apariciones. Una sola lista se arma con la heurística.
+- El argumento `--max-lists-per-recording` tiene prioridad sobre `limits.max_lists_per_recording` en la receta. Cualquiera de los dos prevalece sobre el tamaño del lote. Si se exige exclusividad, el modo automático conserva ese límite incluso si quedan vacantes. El extra opcional `solver` habilita la búsqueda de CP-SAT con tres segundos en total. Si el solver falta o no mejora al asignador inicial, se puede conservar la heurística con los mismos límites. El informe registra el método y la política efectivos.
+- Se probaron las primeras 3, 5 y 10 listas de la receta privada y las mismas capturas, con 24 conocidas y 6 descubrimientos por lista. Los porcentajes siguientes comparan con la selección independiente de la CLI para cada lista. La comparación histórica de asignadores usó selecciones independientes optimizadas con CP-SAT.
+
+| Pedido | Método efectivo | Cupos | Grabaciones repetidas | Peor puntaje relativo |
+|---|---|---:|---:|---:|
+| 3, automático | CP-SAT con exclusividad | 90/90 | 0 | 99,31 % |
+| 5, automático | CP-SAT con exclusividad | 150/150 | 0 | 97,90 % |
+| 10, automático | Heurística con repetición limitada | 300/300 | 26 | 99,30 % |
+| 3, permitir repeticiones | Heurística con repetición limitada | 90/90 | 1 | 100 % |
+| 10, exigir exclusividad | CP-SAT con exclusividad | 300/300 | 0 | 97,30 % |
+
+En el lote de cinco, CP-SAT recuperó suficiente encaje para mantener la exclusividad. La prueba sintética también cubre el caso en que permitir repeticiones llena un cupo faltante y confirma que una exclusividad explícita se respeta en ese mismo escenario.
+
 ## 10. Registro de decisiones
 
 | Hito | Motivo | Decisión y revisión pendiente |
@@ -430,5 +505,6 @@ ListenBrainz también devolvió respuestas inválidas de forma intermitente. El 
 | Hitos 1 y 2 | Reimportación y motivos comprobados con la exportación local. | Persistir eventos y un manifiesto de archivos de origen. Calcular las métricas al consultar para permitir cortes reproducibles. La equivalencia entre servicios queda en el hito 8. |
 | Hito 3 | Los rankings y las sugerencias de sesión responden a objetivos distintos. | Mantener días ponderados por recencia como referencia general. Evaluar hasta cinco vecinos cuando haya pista inicial y evidencia suficiente. |
 | Hito 4 | Cerrado el 29 de diciembre de 2026. QA final del fix `a8a49c4` con 16 pruebas y una consulta ampliada de 30/30 fichas. | Confirmar equivalencias por identidad de grabación y retener versiones dudosas. Un remix sin registro puede contar como descubrimiento fuera del modo estricto. La cobertura de etiquetas de grabación sigue siendo irregular. |
+| Hito 5 | Los lotes de 3, 5 y 10 llenaron todos sus cupos. Se comprobó la prioridad de preferencias explícitas. | Aplicar la política automática por tamaño y usar CP-SAT como extra opcional para exclusividad. |
 
 Al cerrar cada hito, actualizar su estado y añadir una fila con fecha, decisión, evidencia, restricciones pendientes y referencia al cambio. Conservar mediciones, ejemplos personales y reportes de cada ejecución bajo `data/`. El roadmap documenta el comportamiento compartido del proyecto.
