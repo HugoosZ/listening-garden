@@ -2,15 +2,12 @@
 
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, replace
-from datetime import date
 from fractions import Fraction
-import json
 
-from . import discovery, pilot
+from .candidates import Candidate, playlist_tracks, preference, prepare_pools, read_candidates
 from .catalog import mbid
-from .importing import manifest_fingerprint
-from .recordings import RecordingIndex, song_identity
-from .snapshots import validate_snapshot
+from .runs import matches_run, run_manifest
+from .validation import validate_batch
 
 
 MIN_EXCLUSIVE_FIT = Fraction(97, 100)
@@ -23,35 +20,6 @@ RECIPE_LIMITS = {
 
 
 @dataclass(frozen=True)
-class Candidate:
-    identity: tuple
-    novelty: str
-    fit: int
-    track: dict
-    album_key: tuple[str, ...] | None = None
-
-    @property
-    def artist(self) -> str:
-        return song_identity(self.track)[1]
-
-    @property
-    def album_title_and_artist(self) -> tuple[str, str] | None:
-        title = discovery.key(self.track.get("album") or "")
-        artist = discovery.key(self.track.get("album_artist") or "") or discovery.key(self.track["artist"])
-        return (title, artist) if title and artist else None
-
-    @property
-    def album(self) -> tuple[str, ...] | None:
-        if self.album_key is not None:
-            return self.album_key
-        if identity := mbid(self.track.get("release_mbid")):
-            return "release", identity
-        if title_and_artist := self.album_title_and_artist:
-            return "title", *title_and_artist
-        return None
-
-
-@dataclass(frozen=True)
 class Limits:
     known: int = 24
     new: int = 6
@@ -61,118 +29,6 @@ class Limits:
     max_lists: int = 2
     min_repeat_fit: int = 4
     repeat_penalty: float = 0.5
-
-
-def read_candidates(db, recipe: dict, snapshots: list[dict]) -> tuple[dict, dict]:
-    stamp = manifest_fingerprint(db)
-    if not isinstance(recipe, dict) or not isinstance(recipe.get("playlists"), list) or not recipe["playlists"]:
-        raise ValueError("La receta necesita una lista playlists.")
-    for snapshot in snapshots:
-        validate_snapshot(snapshot)
-    if not snapshots or any(snapshot["input_manifest_sha256"] != stamp for snapshot in snapshots):
-        raise ValueError("Las capturas deben corresponder al historial activo.")
-    dates = {snapshot["as_of"] for snapshot in snapshots}
-    if len(dates) != 1:
-        raise ValueError("Las capturas necesitan la misma fecha de corte.")
-    as_of = dates.pop()
-    known = {}
-    known_tracks = pilot.known_tracks(db, date.fromisoformat(as_of))
-    for track in known_tracks:
-        known.setdefault((discovery.key(track["title"]), discovery.key(track["artist"])), track)
-
-    captured = [track for snapshot in snapshots for query in snapshot["queries"]
-                for track in query.get("candidates", ())]
-    index = RecordingIndex([*known_tracks, *captured])
-    external = {}
-    for group, tracks in index.groups.items():
-        if group in index.blocked:
-            continue
-        # Mejor ficha del grupo, con un desempate estable entre capturas.
-        track = min(tracks, key=lambda row: (
-            not mbid(row.get("release_mbid")), not row.get("album"), not row.get("album_artist"), row["mbid"],
-            json.dumps(row, sort_keys=True),
-        ))
-        track = index.with_aliases(track, group)
-        for source, identity in index.ids[group]:
-            if source == "musicbrainz":
-                external[identity] = track
-
-    pools = {}
-    unavailable = {}
-    for playlist in recipe["playlists"]:
-        if not isinstance(playlist, dict) or not isinstance(playlist.get("name"), str) or not playlist["name"].strip():
-            raise ValueError("Cada playlist necesita un name.")
-        name = playlist["name"].strip()
-        if name in pools:
-            raise ValueError("Cada playlist necesita un nombre distinto.")
-        pools[name] = []
-        unavailable[name] = Counter()
-        for novelty, field in (("known", "known"), ("discovery", "discoveries")):
-            rows = playlist.get(field)
-            if not isinstance(rows, list):
-                raise ValueError("Cada playlist necesita las listas known y discoveries.")
-            for row in rows:
-                if (not isinstance(row, dict) or type(row.get("fit")) is not int
-                        or not 1 <= row["fit"] <= 5
-                        or not isinstance(row.get("reason"), str) or not row["reason"].strip()):
-                    raise ValueError("Cada candidata necesita fit de 1 a 5 y un reason.")
-                if novelty == "known":
-                    if not all(isinstance(row.get(field), str) and row[field].strip() for field in ("title", "artist")):
-                        raise ValueError("Una conocida necesita title y artist.")
-                    track = known.get((discovery.key(row["title"]), discovery.key(row["artist"])))
-                else:
-                    identity = mbid(row.get("mbid"))
-                    if identity is None:
-                        raise ValueError("Un descubrimiento necesita un MBID válido.")
-                    track = external.get(identity)
-                if track is None:
-                    unavailable[name][novelty] += 1
-                    continue
-                pools[name].append(Candidate(
-                    index.group(track), novelty, row["fit"],
-                    {**track, "reason": row["reason"].strip()},
-                ))
-    return prepare_pools(pools), {"as_of": as_of, "input_manifest_sha256": stamp, "unavailable": unavailable}
-
-
-def prepare_pools(pools: dict[str, list[Candidate]]) -> dict[str, list[Candidate]]:
-    releases = defaultdict(set)
-    for pool in pools.values():
-        for item in pool:
-            album = item.album
-            if album and album[0] == "release" and (title_and_artist := item.album_title_and_artist):
-                releases[title_and_artist].add(album)
-    # Conservar la deduplicación conservadora por título sin publicar esos pares como aliases confirmados.
-    parents = {item.identity: item.identity for pool in pools.values() for item in pool}
-    songs = {}
-
-    def root(identity: tuple) -> tuple:
-        while identity != parents[identity]:
-            parents[identity] = parents[parents[identity]]
-            identity = parents[identity]
-        return identity
-
-    for pool in pools.values():
-        for item in pool:
-            previous = songs.setdefault(song_identity(item.track), item.identity)
-            first, second = sorted((root(item.identity), root(previous)))
-            parents[second] = first
-    result = {}
-    for name, pool in pools.items():
-        chosen = {}
-        for item in sorted(pool, key=preference):
-            album = item.album
-            if album and album[0] == "title" and len(releases[album[1:]]) == 1:
-                album = next(iter(releases[album[1:]]))
-            identity = root(item.identity)
-            chosen.setdefault(identity, replace(item, identity=identity, album_key=album))
-        result[name] = list(chosen.values())
-    return result
-
-
-def preference(item: Candidate) -> tuple:
-    return (-item.fit, -(item.track.get("recent_score") or 0), item.identity,
-            discovery.key(item.track["title"]), item.track.get("mbid") or item.track.get("recording_id", ""))
 
 
 class Assignment:
@@ -194,8 +50,9 @@ class Assignment:
             and len(usage) < self.limits.max_lists
             and (not usage or min(item.fit, *(row.fit for row in usage.values())) >= self.limits.min_repeat_fit)
             and self.filled[name, item.novelty] < self.quotas[item.novelty]
-            and self.artists[item.artist] < self.limits.artist_in_batch
-            and self.local_artists[name, item.artist] < self.limits.per_artist
+            and all(self.artists[artist] < self.limits.artist_in_batch
+                    and self.local_artists[name, artist] < self.limits.per_artist
+                    for artist in item.artists)
             and (not item.album or self.albums[name, item.album] < self.limits.per_album)
         )
 
@@ -207,8 +64,9 @@ class Assignment:
             del self.lists[name][item.identity]
             del self.usages[item.identity][name]
         self.filled[name, item.novelty] += delta
-        self.artists[item.artist] += delta
-        self.local_artists[name, item.artist] += delta
+        for artist in item.artists:
+            self.artists[artist] += delta
+            self.local_artists[name, artist] += delta
         if item.album:
             self.albums[name, item.album] += delta
 
@@ -244,7 +102,8 @@ class Assignment:
                     for other in self.lists:
                         for previous in sorted(self.lists[other].values(), key=preference, reverse=True):
                             same_album = other == name and item.album and item.album == previous.album
-                            if previous.identity != item.identity and previous.artist != item.artist and not same_album:
+                            if (previous.identity != item.identity and not same_album
+                                    and set(previous.artists).isdisjoint(item.artists)):
                                 continue
                             self.change(other, previous, -1)
                             if self.can_add(name, item):
@@ -327,9 +186,9 @@ def assign_batch(pools: dict, limits: Limits, baselines: dict[str, int],
                         "reason": reason, "method": method, "solver": solver, "comparison": comparison}
 
 
-def build_batch(db, recipe: dict, snapshots: list[dict], limits: Limits, *,
-                explicit_max_lists: int | None = None) -> dict:
-    pools, evidence = read_candidates(db, recipe, snapshots)
+def resolve_limits(recipe: dict, limits: Limits, explicit_max_lists: int | None) -> tuple[Limits, int | None]:
+    if not isinstance(recipe, dict):
+        raise ValueError("La receta debe ser un objeto.")
     recipe_limits = recipe.get("limits", {})
     if not isinstance(recipe_limits, dict):
         raise ValueError("limits debe ser un objeto.")
@@ -342,20 +201,77 @@ def build_batch(db, recipe: dict, snapshots: list[dict], limits: Limits, *,
         overrides[RECIPE_LIMITS[name]] = value
     if explicit_max_lists is None:
         explicit_max_lists = overrides.get("max_lists")
-    limits = replace(limits, **overrides)
+    return replace(limits, **overrides), explicit_max_lists
+
+
+def batch_inputs(db, recipe, snapshots, limits):
+    if limits.new and not snapshots:
+        raise ValueError("Se necesita --capture para pedir descubrimientos.")
+    return read_candidates(db, recipe, snapshots, include_known=limits.known > 0, include_new=limits.new > 0)
+
+
+def batch_run(evidence, recipe, snapshots, limits, explicit_max_lists):
+    return run_manifest("batch", evidence.get("input_manifest_sha256"), evidence.get("as_of"),
+                        recipe, snapshots, {**asdict(limits), "explicit_max_lists": explicit_max_lists})
+
+
+def revalidate(db, recipe: dict, snapshots: list[dict], report: dict) -> dict:
+    """Permite reordenar las pistas, verifica entradas y topes sin resolver otra vez."""
+    if not isinstance(report, dict) or not isinstance(report.get("run"), dict):
+        raise ValueError("Falta la huella de ejecución del lote. Regenera el informe.")
+    try:
+        params = report["run"]["parameters"]
+        explicit = params["explicit_max_lists"]
+        limits, explicit = resolve_limits(recipe, Limits(known=params["known"], new=params["new"]), explicit)
+        pools, evidence = batch_inputs(db, recipe, snapshots, limits)
+        maximum = report["limits"]["max_lists"]
+        if (type(maximum) is not int or maximum < 1 or (explicit and maximum != explicit)
+                or (not explicit and maximum not in (1, 2))):
+            raise ValueError("Política de repeticiones incompatible con el informe.")
+        limits = replace(limits, max_lists=maximum)
+        if report["limits"] != asdict(limits) or not matches_run(
+                report, batch_run(evidence, recipe, snapshots, limits, explicit)):
+            raise ValueError("Cambiaron las entradas o las reglas. Regenera el lote.")
+        return validate_batch(report["playlists"], pools, limits)
+    except (KeyError, TypeError, AttributeError) as error:
+        raise ValueError("El informe del lote está incompleto o mal formado.") from error
+
+
+def build_batch(db, recipe: dict, snapshots: list[dict], limits: Limits, *,
+                explicit_max_lists: int | None = None) -> dict:
+    limits, explicit_max_lists = resolve_limits(recipe, limits, explicit_max_lists)
+    pools, evidence = batch_inputs(db, recipe, snapshots, limits)
     baselines, baseline_statuses = independent_baselines(pools, limits)
     scores = {name: sum(item.fit for item in baseline) for name, baseline in baselines.items()}
     assignment, policy = assign_batch(pools, limits, scores, explicit_max_lists)
+    if len(pools) == 1:
+        name, = pools
+        reference = baselines[name]
+        current = assignment.lists[name].values()
+        if (len(reference), scores[name]) > (len(current), sum(t.fit for t in current)):
+            assignment = Assignment(pools, assignment.limits)
+            for item in reference:
+                assignment.change(name, item, 1)
+            policy.update(method="cp_sat", solver={"status": baseline_statuses[name]})
     playlists = {}
     for name, pool in pools.items():
         baseline = baselines[name]
         selected = sorted(assignment.lists[name].values(), key=preference)
         known = [{**item.track, "fit": item.fit} for item in selected if item.novelty == "known"]
         new = [{**item.track, "fit": item.fit} for item in selected if item.novelty == "discovery"]
-        playlist = pilot.playlist_tracks(known, new, [])
+        playlist = playlist_tracks(known, new, [])
         fit = sum(item.fit for item in selected)
         baseline_fit = scores[name]
+        deficit = None
+        if len(selected) < limits.known + limits.new:
+            if len(new) < limits.new and evidence.get("capture_health", {}).get("status") in ("partial", "no_evidence"):
+                deficit = "capture_incomplete"
+            elif len(baseline) < limits.known + limits.new and baseline_statuses[name] in ("optimal", "no_candidates"):
+                deficit = "insufficient_local_capacity"
+            else:
+                deficit = "batch_constraints_or_search"
         playlists[name] = {
+            "deficit": deficit,
             **playlist, "known": len(known), "discoveries": len(new),
             "missing_known": limits.known - len(known), "missing_discoveries": limits.new - len(new),
             "eligible": Counter(item.novelty for item in pool),
@@ -376,7 +292,12 @@ def build_batch(db, recipe: dict, snapshots: list[dict], limits: Limits, *,
                   "playlists": {name: occurrence.fit for name, occurrence in usage.items()}}
                 for _, usage in sorted(assignment.usages.items()) if len(usage) > 1
                 for item in [next(iter(usage.values()))]]
+    validation = validate_batch(playlists, pools, assignment.limits)
+    run = batch_run(evidence, recipe, snapshots, assignment.limits, explicit_max_lists)
     return {
+        "run": run, "validation": validation,
+        "issue_counts": Counter(issue["reason"] for rows in evidence.get("issues", {}).values()
+                                for issue in rows),
         "version": 1, **evidence, "limits": asdict(assignment.limits), "policy": policy, "playlists": playlists,
         "repeated": repeated, "worst_fit_ratio": min(
             (row["fit_ratio"] for row in playlists.values() if row["fit_ratio"] is not None), default=None,

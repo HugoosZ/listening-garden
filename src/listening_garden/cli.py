@@ -12,7 +12,7 @@ import duckdb
 from . import batch, discovery, evaluation, pilot, profile
 from .catalog import CatalogClient, CatalogError, mbid
 from .importing import SOURCES, ImportError, prepare
-from .snapshots import load_snapshot
+from .snapshots import diagnostics, load_snapshot
 
 
 DEFAULT_DB = Path("data/garden.duckdb")
@@ -50,6 +50,10 @@ def write_report(path: Path, report: dict) -> None:
         os.link(draft, path)
 
 
+def health_summary(health: dict) -> dict:
+    return {key: value for key, value in health.items() if key != "failures"}
+
+
 def parser_for_garden() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="garden", description="Historial musical local")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="archivo DuckDB")
@@ -58,6 +62,8 @@ def parser_for_garden() -> argparse.ArgumentParser:
     ingest = commands.add_parser("prepare", help="importar una entrega completa")
     ingest.add_argument("--source", choices=SOURCES, required=True)
     ingest.add_argument("--input", type=Path, required=True)
+    ingest.add_argument("--allow-smaller", action="store_true",
+                        help="aceptar una reducción de eventos activos de esta fuente")
     ingest.add_argument("--allow-invalid", action="store_true",
                         help="activar la entrega aunque se omitan registros inválidos")
 
@@ -83,6 +89,7 @@ def parser_for_garden() -> argparse.ArgumentParser:
 
     capture = commands.add_parser("capture-discovery", help="guardar una captura para comparar rondas")
     capture.add_argument("--recipe", type=Path, required=True, help="receta JSON con las referencias")
+    capture.add_argument("--retry-from", type=Path, help="reutilizar consultas válidas y reintentar fallidas")
     capture.add_argument("--output", type=Path, required=True, help="captura JSON nueva")
 
     pilot_run = commands.add_parser("pilot", help="comparar rondas y generar una playlist local")
@@ -98,13 +105,18 @@ def parser_for_garden() -> argparse.ArgumentParser:
 
     batch_run = commands.add_parser("batch", help="repartir pistas entre varias playlists")
     batch_run.add_argument("--recipe", type=Path, required=True, help="receta JSON con candidatas por playlist")
-    batch_run.add_argument("--capture", type=Path, required=True, action="append",
+    batch_run.add_argument("--capture", type=Path, action="append", default=[],
                            help="captura de descubrimiento, se puede repetir")
     batch_run.add_argument("--known", type=nonnegative, default=24)
     batch_run.add_argument("--new", type=nonnegative, default=6)
     batch_run.add_argument("--max-lists-per-recording", type=positive,
                            help="límite explícito de listas por pista (1 para exclusividad, 2 para permitir repetir)")
     batch_run.add_argument("--output", type=Path, required=True, help="informe privado JSON nuevo")
+
+    verify = commands.add_parser("validate-batch", help="verificar un lote local después de reordenarlo")
+    verify.add_argument("--recipe", type=Path, required=True)
+    verify.add_argument("--capture", type=Path, action="append", default=[])
+    verify.add_argument("--report", type=Path, required=True)
 
     playlist = commands.add_parser("forgotten", help="generar una lista histórica")
     playlist.add_argument("--from-year", type=positive, required=True)
@@ -126,7 +138,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "prepare":
-            result = prepare(args.db, args.source, args.input, allow_invalid=args.allow_invalid)
+            result = prepare(args.db, args.source, args.input, allow_invalid=args.allow_invalid,
+                             allow_smaller=args.allow_smaller)
         else:
             if not args.db.is_file():
                 raise ValueError("Importa un historial con garden prepare antes de consultar.")
@@ -152,13 +165,15 @@ def main(argv: list[str] | None = None) -> int:
                         raise FileExistsError
                     client = CatalogClient(args.db.parent / "cache" / "catalog")
                     recipe = json.loads(args.recipe.read_text(encoding="utf-8"))
-                    report = pilot.capture(db, client, recipe)
+                    prior = load_snapshot(args.retry_from, for_pilot=True) if args.retry_from else None
+                    report = pilot.capture(db, client, recipe, retry_from=prior)
                     write_report(args.output, report)
                     result = {
                         "output": str(args.output),
                         "references": len(report["references"]),
                         "queries": len(report["queries"]),
-                        "failed_queries": sum("error" in query for query in report["queries"]),
+                        "reused_queries": report["reused_queries"],
+                        **health_summary(diagnostics([report])),
                         **report["capture_cost"],
                     }
                 elif args.command == "pilot":
@@ -171,11 +186,16 @@ def main(argv: list[str] | None = None) -> int:
                     write_report(args.output, report)
                     result = {
                         "output": str(args.output),
+                        "capture_health": health_summary(report["capture_health"]),
                         "best_in_pilot": report["best_in_pilot"],
                         "strategies": {name: {field: value for field, value in run.items()
                                               if field not in {"rounds", "selected_discovery_mbids"}}
                                        for name, run in report["strategies"].items()},
                     }
+                elif args.command == "validate-batch":
+                    recipe = json.loads(args.recipe.read_text(encoding="utf-8"))
+                    report = json.loads(args.report.read_text(encoding="utf-8"))
+                    result = batch.revalidate(db, recipe, [load_snapshot(p) for p in args.capture], report)
                 elif args.command == "batch":
                     if args.known + args.new == 0:
                         raise ValueError("Pide al menos una pista por playlist.")
@@ -187,15 +207,17 @@ def main(argv: list[str] | None = None) -> int:
                     write_report(args.output, report)
                     result = {
                         "output": str(args.output),
-                        "policy": report["policy"],
+                        "policy": report["policy"], "validation": report["validation"],
+                        "capture_health": health_summary(report["capture_health"]),
                         "max_lists_per_recording": report["limits"]["max_lists"],
                         "playlists": {
                             name: {field: row[field] for field in ("known", "discoveries", "missing_known",
-                                                                  "missing_discoveries", "fit_ratio",
+                                                                  "missing_discoveries", "deficit", "fit_ratio",
                                                                   "independent_status", "album_coverage")}
                             for name, row in report["playlists"].items()
                         },
                         "repeated_recordings": len(report["repeated"]),
+                        "issues": report["issue_counts"],
                         "worst_fit_ratio": report["worst_fit_ratio"],
                     }
                 else:

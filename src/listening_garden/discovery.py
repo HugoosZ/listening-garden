@@ -1,46 +1,13 @@
 """Resuelve una referencia y contrasta candidatas de catálogo con el historial."""
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass
 import re
-from unicodedata import normalize
 from urllib.parse import urlparse
 
 import duckdb
 
+from .identity import History, key, song_key
 from .catalog import CatalogClient, CatalogError, RETRYABLE_HTTP_STATUSES, mbid
-
-
-VERSION = re.compile(
-    r"\b(?:mix|remix|live|directo|instrumental|acoustic|ac[uú]stic[oa]|"
-    r"demo|remaster(?:ed)?|edit|clean|explicit|uncensored|censored|mono|stereo|dolby atmos)\b",
-    re.IGNORECASE,
-)
-TITLE_SUFFIX = re.compile(r"\s*(?:\(([^()]*)\)|\[([^\[\]]*)\]|\s[-–—]\s(.+))\s*$")
-SUBTITLE_SEPARATOR = re.compile(r"\s+[-–—]\s+")
-GUEST_CREDIT = re.compile(r"^(?:feat\.?|ft\.?|featuring)\s", re.IGNORECASE)
-CREDIT_WITH_GUEST = re.compile(r"(?:\s*\(\s*|\s+)(?:feat\.?|ft\.?|featuring)\s+", re.IGNORECASE)
-
-
-def key(text: str) -> str:
-    return " ".join(normalize("NFKC", text).replace("’", "'").casefold().split())
-
-
-def song_key(title: str) -> str:
-    while match := TITLE_SUFFIX.search(title):
-        suffix = next(part for part in match.groups() if part is not None)
-        if not (VERSION.search(suffix) or GUEST_CREDIT.match(suffix)):
-            break
-        title = title[:match.start()]
-    return key(title)
-
-
-def short_title_key(title: str) -> str:
-    return song_key(SUBTITLE_SEPARATOR.split(title, maxsplit=1)[0])
-
-
-def lead_credit_key(credit: str) -> str:
-    return key(CREDIT_WITH_GUEST.split(credit, maxsplit=1)[0])
 
 
 def search_term(text: str) -> str:
@@ -106,65 +73,6 @@ def spotify_ids(recording: dict) -> set[str]:
             if re.fullmatch(r"[A-Za-z0-9]{22}", parts[-1]):
                 ids.add(f"spotify:track:{parts[-1]}")
     return ids
-
-
-@dataclass
-class History:
-    titles: set[tuple[str, str]]
-    songs: set[tuple[str, str]]
-    lead_credits: set[tuple[str, str]]
-    short_titles: set[tuple[str, str]]
-    artists: set[str]
-    spotify: set[str]
-    recordings: set[str]
-
-    @classmethod
-    def read(cls, db: duckdb.DuckDBPyConnection) -> "History":
-        rows = db.execute("""
-            SELECT DISTINCT title, album_artist, source, source_track_id
-            FROM plays
-        """).fetchall()
-        names = {(title, artist) for title, artist, _, _ in rows if title and artist}
-        if not rows:
-            raise ValueError("Importa un historial con garden prepare antes de buscar candidatas.")
-        recording_ids = db.execute("""
-            SELECT DISTINCT ids.source_track_id FROM recording_ids AS ids
-            WHERE ids.source = 'musicbrainz'
-              AND EXISTS (SELECT 1 FROM plays WHERE plays.recording_id = ids.recording_id)
-        """).fetchall()
-        return cls(
-            titles={(key(title), key(artist)) for title, artist in names},
-            songs={(song_key(title), key(artist)) for title, artist in names},
-            lead_credits={(song_key(title), lead_credit_key(artist)) for title, artist in names},
-            short_titles={(short_title_key(title), lead_credit_key(artist)) for title, artist in names
-                          if SUBTITLE_SEPARATOR.search(title)},
-            artists={key(artist) for _, artist, _, _ in rows if artist},
-            spotify={identity for _, _, source, identity in rows if source == "spotify"},
-            recordings={identity for value, in recording_ids if (identity := mbid(value))},
-        )
-
-    def classify(self, identity: str, title: str, credit: str,
-                 artists: list[str], links: set[str]) -> tuple[str, str]:
-        if identity in self.recordings:
-            return "known", "musicbrainz_recording_id"
-        if self.spotify & links:
-            return "known", "spotify_id"
-        if (key(title), key(credit)) in self.titles:
-            return "known", "title_and_artist"
-        base = song_key(title)
-        credit_key = key(credit)
-        if (base, credit_key) in self.songs:
-            return "possible_version", "same_base_title_and_artist"
-        if any((base, key(artist)) in self.songs for artist in artists):
-            return "possible_version", "same_base_title_and_overlapping_credit"
-        credit_keys = {lead_credit_key(name) for name in [credit, *artists]}
-        if any((base, name) in self.lead_credits for name in credit_keys):
-            return "possible_version", "same_base_title_and_compatible_credit"
-        short = short_title_key(title)
-        for artist in credit_keys:
-            if (base, artist) in self.short_titles or (short != base and (short, artist) in self.lead_credits):
-                return "possible_version", "short_title_and_compatible_credit"
-        return "not_in_history", "no_matching_identity_or_title_and_artist"
 
 
 def candidate_tags(item: dict) -> list[dict]:
@@ -283,7 +191,8 @@ def merge_equivalent(client: CatalogClient, candidates: list[dict], seed: dict,
             artist_names = [credit["name"] for credit in credits if credit.get("name")]
             status, evidence = history.classify(identity, title, artist, artist_names,
                                                 set(chosen["spotify_uris"]))
-            chosen.update(title=title, artist=artist, disambiguation=recording.get("disambiguation") or None,
+            chosen.update(title=title, artist=artist, artist_names=artist_names,
+                          disambiguation=recording.get("disambiguation") or None,
                           artist_in_history=any(key(name) in history.artists for name in [artist, *artist_names]))
             if status != "not_in_history" and (
                 chosen["history_status"] != "known" or evidence == "musicbrainz_recording_id"
@@ -351,7 +260,8 @@ def discover_from_seed(history: History, client: CatalogClient, seed: dict, *, m
                 and song_key(name) == song_key(seed["title"])):
             status, evidence = "possible_version", "same_song_as_seed"
         candidates.append({
-            "mbid": identity, "title": name, "artist": artist_name, "isrcs": isrcs,
+            "mbid": identity, "title": name, "artist": artist_name, "artist_names": artist_names,
+            "isrcs": isrcs,
             **release_fields(item),
             "disambiguation": None,
             "spotify_uris": sorted(links), "tags": candidate_tags(item),
@@ -364,6 +274,7 @@ def discover_from_seed(history: History, client: CatalogClient, seed: dict, *, m
         "mbid": seed_id, "title": seed["title"], "artist": seed_artist, "isrcs": seed_isrcs,
         "history_status": seed_status,
     }, history)
+    candidates = [history.annotate(item) for item in candidates]
     statuses = Counter(item["history_status"] for item in candidates)
     candidates.sort(key=lambda item: (item["history_status"] != "not_in_history",
                                       key(item["artist"]), key(item["title"]), item["mbid"]))

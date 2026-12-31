@@ -98,9 +98,10 @@ class BatchTest(unittest.TestCase):
         recipe = {"playlists": [{"name": "Lista", "known": [], "discoveries": [
             {"mbid": identity, "fit": 4, "reason": "Prueba"} for identity in (first, alias)
         ]}]}
-        with patch("listening_garden.batch.manifest_fingerprint", return_value="fixture"), patch(
-            "listening_garden.pilot.known_tracks", return_value=[],
-        ):
+        with patch("listening_garden.candidates.manifest_fingerprint", return_value="fixture"), patch(
+            "listening_garden.candidates.known_tracks", return_value=[],
+        ), patch("listening_garden.snapshots.History.read") as history:
+            history.return_value.annotate.side_effect = lambda t: t
             for order in (snapshots, list(reversed(snapshots))):
                 pools, evidence = read_candidates(None, recipe, order)
                 self.assertEqual(pools["Lista"], [])

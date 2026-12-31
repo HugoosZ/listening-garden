@@ -1,8 +1,13 @@
 """Métricas reproducibles y selección histórica a partir de las escuchas."""
 
+from collections import defaultdict
 from datetime import date, timedelta
 
 import duckdb
+
+from .identity import compact, principal_keys, selection_keys
+from .importing import manifest_fingerprint
+from .runs import run_manifest
 
 
 MIN_PLAY_MS = 30_000
@@ -138,63 +143,70 @@ def forgotten(
         raise ValueError("El período histórico debe comenzar antes del final y del corte.")
     forgotten_before = anchor - timedelta(days=forgotten_days)
     artist_since = anchor - timedelta(days=artist_days - 1)
-    matches = dictionaries(db.execute(HISTORY + """
-        , eligible AS (
+    # Evaluar todas las ediciones antes de limitar la selección. Mantener sus
+    # métricas separadas y vetar coincidencias recientes incluso bajo otro ID.
+    rows = dictionaries(db.execute(HISTORY + """
+        , stats AS (
             SELECT recording_id,
                    count(DISTINCT day) FILTER (WHERE day BETWEEN ? AND ?) AS period_days,
                    count(*) FILTER (WHERE day BETWEEN ? AND ?) AS period_plays,
                    max(day) AS last_listen
-            FROM history WHERE meaningful
-            GROUP BY recording_id
-            HAVING period_days >= ? AND last_listen <= ?
-        ),
-        recent_artist_tracks AS (
-            SELECT lower(artist) AS artist_key, recording_id, max(day) AS artist_last_listen
-            FROM history JOIN credits USING (recording_id)
-            WHERE meaningful AND day >= ? AND artist IS NOT NULL
-            GROUP BY artist_key, recording_id
-            QUALIFY row_number() OVER (
-                PARTITION BY artist_key ORDER BY artist_last_listen DESC, recording_id
-            ) <= 2
-        ),
-        ranked AS (
-            SELECT e.recording_id, c.title, c.artist, c.album, e.period_days,
-                   e.period_plays, e.last_listen, max(a.artist_last_listen) AS artist_last_listen,
-                   count(*) OVER () AS candidate_count
-            FROM eligible AS e JOIN credits AS c USING (recording_id)
-            JOIN recent_artist_tracks AS a
-                ON lower(c.artist) = a.artist_key AND e.recording_id <> a.recording_id
-            WHERE c.title IS NOT NULL
-            GROUP BY ALL
-            ORDER BY period_days DESC, period_plays DESC, last_listen ASC, e.recording_id
-            LIMIT ?
+            FROM history WHERE meaningful GROUP BY recording_id
         )
-        SELECT ranked.*,
-               (
-                   SELECT list(
-                       struct_pack(source := ids.source, id := ids.source_track_id)
-                       ORDER BY ids.source, ids.source_track_id
-                   )
-                   FROM recording_ids AS ids WHERE ids.recording_id = ranked.recording_id
-               ) AS identifiers
-        FROM ranked
+        SELECT stats.*, title, artist, album, identifiers
+        FROM stats JOIN credits USING (recording_id)
+        JOIN (
+            SELECT recording_id, list(struct_pack(source := source, id := source_track_id)
+                   ORDER BY source, source_track_id) AS identifiers
+            FROM recording_ids GROUP BY recording_id
+        ) USING (recording_id)
+        WHERE title IS NOT NULL AND artist IS NOT NULL
         ORDER BY period_days DESC, period_plays DESC, last_listen ASC, recording_id
-    """, [
-        min_ms, anchor, start, end, start, end, min_days, forgotten_before, artist_since, limit,
-    ]))
+    """, [min_ms, anchor, start, end, start, end]))
 
-    candidate_count = matches[0]["candidate_count"] if matches else 0
+    artists = {compact(track["artist"]) for track in rows}
+    latest = {}
+    recent = defaultdict(list)
+    for track in rows:
+        track["principal_keys"] = list(principal_keys(track["artist"], artists))
+        for pair in selection_keys(track):
+            latest[pair] = max(latest.get(pair, date.min), track["last_listen"])
+            if track["last_listen"] >= artist_since:
+                recent[pair[1]].append((pair[0], track["last_listen"]))
+
+    used = set()
+    matches = []
+    for track in rows:
+        if track["period_days"] < min_days:
+            break
+        keys = selection_keys(track)
+        last_song = max(latest[pair] for pair in keys)
+        if last_song > forgotten_before or used.intersection(keys):
+            continue
+        other = max((day for title, artist in keys for other_title, day in recent[artist]
+                     if other_title != title), default=None)
+        if other is None:
+            continue
+        used.update(keys)
+        matches.append({**track, "artist_last_listen": other, "last_compatible_listen": last_song})
+
+    candidate_count = len(matches)
+    matches = matches[:limit]
     for position, track in enumerate(matches, start=1):
-        del track["candidate_count"]
         track["position"] = position
         track["novelty_at_selection"] = "rediscovery"
         track["reason"] = (
             f'{track["period_days"]} días de escucha en {from_year}–{to_year}. '
-            f'Última escucha significativa de la canción el {track["last_listen"]}. '
+            f'Última escucha significativa de esta edición el {track["last_listen"]}. '
+            f'Última escucha compatible el {track["last_compatible_listen"]}. '
             f'Otra canción del artista tuvo una escucha significativa el {track["artist_last_listen"]}.'
         )
 
     return {
+        "run": run_manifest("forgotten", manifest_fingerprint(db), anchor, {}, [], {
+            "from_year": from_year, "to_year": to_year, "min_ms": min_ms, "min_days": min_days,
+            "forgotten_days": forgotten_days, "artist_days": artist_days, "limit": limit,
+        }),
         "name": f"Favoritas olvidadas de {from_year}–{to_year}",
         "as_of": anchor,
         "day_timezone": "UTC",

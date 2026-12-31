@@ -20,7 +20,7 @@ python3 -m venv .venv
 
 Indica la carpeta que contiene los JSON originales `Streaming_History_*.json`. Usa la **entrega completa**. Una importación válida vuelve a construir las escuchas activas de Spotify en `data/garden.duckdb`. El resumen informa los registros leídos, clasificados, excluidos, solapados y conservados. Si reimportas los mismos archivos, obtendrás los mismos conteos.
 
-Si hay registros inválidos, `prepare` detiene la importación y conserva el historial activo. Tras revisar la entrega, puedes repetir el comando con `--allow-invalid` para activar los registros válidos y omitir las filas inválidas. Un archivo JSON ilegible o una entrega sin pistas de audio válidas sigue impidiendo la importación.
+Si hay registros inválidos, `prepare` detiene la importación y conserva el historial activo. Tras revisar la entrega, puedes repetir el comando con `--allow-invalid` para activar los registros válidos y omitir las filas inválidas. Si baja el número de eventos activos de esa fuente, revisa la cobertura y usa `--allow-smaller` solo cuando la reducción sea intencional. Ambos controles son independientes. Un archivo JSON ilegible o una entrega sin pistas de audio válidas sigue impidiendo la importación.
 
 `profile` muestra métricas agregadas. Agrega `--top 10` para ver tus canciones con mayor recurrencia reciente. Los indicadores `concentrated`, `persistent` y `brief_exposure` describen patrones de escucha. La etiqueta `persistent` requiere escuchas significativas en al menos dos años calendario y un intervalo de al menos 30 días entre la primera y la última.
 
@@ -32,6 +32,8 @@ Si hay registros inválidos, `prepare` detiene la importación y conserva el his
 ```
 
 Por defecto, una candidata debe tener escuchas de al menos 30 segundos en tres días distintos del período elegido. Su última escucha significativa debe quedar al menos 365 días atrás, y debe haber una escucha significativa de otra canción de su artista en los últimos 90 días. La lista incluye identificadores, métricas y un motivo por canción. Si ya existe el archivo de salida, elige un nombre nuevo.
+
+Antes de aplicar el límite, se descartan otras ediciones compatibles escuchadas recientemente y se exige actividad en una canción distinta del artista. `last_listen` describe la edición y `last_compatible_listen` considera otros IDs compatibles. Se conservan los ID y eventos originales.
 
 Los tres umbrales se ajustan con `--min-days`, `--forgotten-days` y `--artist-days`. Tanto `profile` como `forgotten` admiten `--min-play-ms` y `--as-of AAAA-MM-DD`. El corte es inclusivo y usa días UTC. Por defecto se toma la fecha del último evento importado, lo que permite repetir el pedido aunque pase el tiempo.
 
@@ -62,7 +64,7 @@ MusicBrainz resuelve la grabación y sus géneros. ListenBrainz devuelve grabaci
 
 El cliente hace hasta ocho intentos por consulta ante errores transitorios. Se detiene al recibir una respuesta válida y respeta `Retry-After` cuando el proveedor lo indica. Si el proveedor pide esperar más de diez segundos, la consulta termina para poder retomarla más tarde.
 
-Las coincidencias plausibles por título abreviado y crédito compatible quedan como `possible_version`. Cuando dos MBID comparten título, crédito e ISRC, el comando consulta MusicBrainz. Solo agrupa los IDs que apuntan a la misma grabación y conserva ambos si siguen siendo distintos o falta confirmación.
+Las coincidencias plausibles por título abreviado, tildes, puntuación, guiones o invitados y crédito compatible quedan como `possible_version`. Estas dudas excluyen candidatas del cupo de descubrimientos sin fusionar grabaciones. Una coincidencia de texto puede ocultar versiones diferentes. Los lotes y el piloto vuelven a comprobar las capturas contra el historial al corte, incluidas las exposiciones breves. Las advertencias de identidad previas se conservan. Cuando dos MBID comparten título, crédito e ISRC, el comando consulta MusicBrainz. Solo agrupa los IDs que apuntan a la misma grabación y conserva ambos si siguen siendo distintos o falta confirmación.
 
 El tamaño de la consulta se controla con `--max-artists` y `--per-artist`. Los valores predeterminados sirven para un piloto. Si quedan pocas candidatas, puedes ampliar la consulta o usar otra referencia de un artista que represente el estilo. La búsqueda por rondas hasta llenar el cupo de la playlist queda en el roadmap.
 
@@ -90,11 +92,20 @@ Prepara una receta JSON con `references` y `styles`. Cada referencia lleva `titl
 
 `capture-discovery` consulta los catálogos y guarda los resultados de los tres tamaños de búsqueda por referencia. `pilot` compara las estrategias sin conexión sobre la misma captura y la misma entrega del historial. El presupuesto es un máximo de consultas de **radio por estrategia**. El costo de preparar la captura, incluidos los reintentos y las fichas de metadatos, se informa aparte.
 
+Si una captura falla parcialmente, reutiliza las consultas de radio exitosas en un archivo nuevo. Mantén el mismo historial, corte, orden de referencias y tamaños. Solo se vuelven a pedir las referencias necesarias y las consultas ausentes o fallidas. Las fichas sin resolver dentro de una consulta exitosa se contabilizan aparte. Para actualizarlas hay que repetir la captura sin `--retry-from`.
+
+```sh
+.venv/bin/garden capture-discovery --recipe data/pilot/receta.json \
+  --retry-from data/pilot/captura.json --output data/pilot/reintento.json
+```
+
+El resumen separa `failed_references`, `failed_queries`, `valid_queries` y `unresolved`. El detalle se conserva en el informe local. Si ninguna estrategia obtiene una respuesta de radio válida, `best_in_pilot` queda en `null`.
+
 Las conocidas se ordenan por recencia ponderada y requieren escuchas de al menos 30 s en tres días distintos. El perfil, el piloto y los lotes agrupan las escuchas y aplican el corte de la misma forma, con días UTC. Las nuevas requieren ausencia de una coincidencia conocida o dudosa en el historial y alguna etiqueta compatible con la receta. Por defecto basta una etiqueta de artista. Con `--min-style-scope release_group` se exige evidencia de grabación o grupo de lanzamiento. El informe guarda los cupos logrados, las reservas, el resultado de cada ronda y la lista propuesta. La disponibilidad de las pistas queda pendiente de verificar en el servicio de destino.
 
 ## Armar varias playlists en conjunto
 
-`garden batch` recibe una receta JSON con `playlists`. Cada entrada tiene `name`, `known` y `discoveries`. Las candidatas conocidas llevan `title` y `artist`. Los descubrimientos llevan `mbid` y se verifican contra las capturas de `capture-discovery`. Cada candidata incluye `fit` de 1 a 5 y `reason` para justificar su encaje en esa playlist.
+`garden batch` recibe una receta JSON con `playlists`. Cada entrada tiene `name`, `known` y `discoveries`. Para fijar una edición usa `recording_id` de `garden profile --top 100`. Si añades `title` y `artist`, deben coincidir. También puedes usar solo título y artista. Si hay varias ediciones elegibles, `edition_policy` en la raíz de la receta admite `recent` (predeterminado, elige por recencia e informa las opciones) o `require_id` (deja la elección pendiente). Los descubrimientos llevan `mbid` y se verifican contra las capturas de `capture-discovery`. Cada candidata incluye `fit` de 1 a 5 y `reason` para justificar su encaje en esa playlist.
 
 ```sh
 .venv/bin/garden batch --recipe data/pilot/lote-receta.json \
@@ -102,22 +113,35 @@ Las conocidas se ordenan por recencia ponderada y requieren escuchas de al menos
   --output data/pilot/lote.json
 ```
 
+Para una lista local de 30 conocidas usa `--known 30 --new 0` y omite `--capture`. Cuando un cupo es cero puedes omitir su colección en la receta. Para una lista de descubrimientos usa `--known 0 --new 30` con las capturas. La evidencia de una conocida incluye días, última fecha significativa e inicios tras el fin de otra pista o tras un avance. Estos datos describen la actividad de la cuenta. El gusto y el reconocimiento personal siguen siendo inciertos.
+
 Cuando dejas la política de repetición en automático, `garden batch` usa el tamaño del pedido.
 
 | Cantidad de playlists | Política automática |
 |---|---|
-| 1 | Selección local con la heurística. |
+| 1 | Se conserva la mejor selección individual disponible, incluido el resultado de CP-SAT si mejora la cobertura o el encaje. |
 | 2–3 | Exclusividad. Usa CP-SAT si está disponible. |
 | 4–9 | Empieza con exclusividad y la heurística. Si quedan vacantes o la peor lista conserva menos del 97 % de su puntaje independiente, intenta mejorar con CP-SAT. Si persiste el problema, considera hasta dos apariciones si gana cupos o mejora el puntaje de la peor lista con los mismos cupos. |
 | 10 o más | Usa la heurística y admite hasta dos apariciones. |
 
 Una preferencia explícita prevalece sobre el tamaño. Usa `--max-lists-per-recording 1` para exigir exclusividad o `--max-lists-per-recording 2` para permitir repeticiones. También puedes indicarlo en `limits.max_lists_per_recording` en la receta JSON. El argumento de la CLI tiene prioridad si se proporcionan ambos. Las apariciones repetidas requieren un encaje de al menos 4 de 5 en cada lista y reciben una penalización de medio punto.
 
-En `limits` puedes fijar `max_tracks_per_artist_per_list`, `max_tracks_per_album_per_list`, `max_tracks_per_artist_in_batch` y `max_lists_per_recording` con enteros positivos. Los campos desconocidos se informan como error. El tope de álbum usa el MBID del lanzamiento cuando está disponible. Si falta el MBID, se agrupa por título y artista del álbum normalizados, usando el crédito de la pista como aproximación si falta el del álbum. El informe cuenta las pistas sin datos para comprobar el tope.
+En `limits` puedes fijar `max_tracks_per_artist_per_list`, `max_tracks_per_album_per_list`, `max_tracks_per_artist_in_batch` y `max_lists_per_recording` con enteros positivos. Los campos desconocidos se informan como error. El tope por artista incluye coprincipales respaldados por créditos estructurados o por artistas individuales del historial, y deja fuera a invitados marcados con ft. o feat. Si el crédito completo se conoce como una unidad, se respeta salvo evidencia estructurada. El tope de álbum usa el MBID del lanzamiento cuando está disponible. Si falta el MBID, se agrupa por título y artista del álbum normalizados, usando el crédito de la pista como aproximación si falta el del álbum. El informe cuenta las pistas sin datos para comprobar el tope.
 
 Para activar CP-SAT, instala el extra opcional con `.venv/bin/python -m pip install -e '.[solver]'`. El solver optimiza las referencias independientes y puede asignar un lote exclusivo según la política de la tabla. Cada resolución tiene un presupuesto de tres segundos. Si el solver falta o se agota el tiempo, se conserva la mejor asignación encontrada. El informe registra en `independent_status` si la referencia individual es óptima o si el puntaje es una estimación.
 
 El informe local incluye las canciones, la política y el asignador efectivos, los cupos sin cubrir, las repeticiones y el puntaje de cada playlist frente a su selección independiente. Los descubrimientos se cotejan con todo el grupo de identificadores vinculados antes de ocupar un cupo. La disponibilidad en el servicio de destino queda pendiente de verificar.
+
+### Validar el resultado
+
+`validation` indica cupos solicitados, seleccionados y únicos. `capture_health` informa la cobertura de las fuentes por separado. Si faltan cupos, `deficit` distingue cobertura incompleta del catálogo, insuficiencia local demostrada y posibles restricciones globales o límites de la búsqueda. El cociente de encaje compara puntuaciones editoriales. No predice la probabilidad de que te guste la lista.
+
+Para reordenar, actualiza también `position` desde 1. Comprueba las pistas, cuotas, topes y repetición contra la misma receta y capturas. El comando lee el informe sin modificarlo ni ejecutar de nuevo el solver. Si cambian las entradas, la versión de identidad o el entorno registrado, genera un lote nuevo. Las capturas antiguas siguen siendo utilizables con el mismo historial.
+
+```sh
+.venv/bin/garden validate-batch --recipe data/pilot/lote-receta.json \
+  --capture data/pilot/captura.json --report data/pilot/lote.json
+```
 
 ## Pruebas sintéticas
 

@@ -2,12 +2,12 @@
 
 from collections import defaultdict
 
-from . import discovery
+from .identity import lead_credit_key, selection_keys, song_key
 from .catalog import mbid
 
 
 def song_identity(track: dict) -> tuple[str, str]:
-    return discovery.song_key(track["title"]), discovery.lead_credit_key(track["artist"])
+    return song_key(track["title"]), lead_credit_key(track["artist"])
 
 
 def track_ids(track: dict) -> set[tuple[str, str]]:
@@ -37,9 +37,9 @@ class RecordingIndex:
             self.groups[group].append(track)
             self.ids[group].update(ids)
             if track.get("history_status") != "not_in_history":
-                heard_songs.add(song_identity(track))
+                heard_songs.update(selection_keys(track))
         self.blocked = {group for group, tracks in self.groups.items()
-                        if any(song_identity(track) in heard_songs for track in tracks)}
+                        if any(selection_keys(track) & heard_songs for track in tracks)}
 
     def root(self, key: tuple) -> tuple:
         self.parents.setdefault(key, key)

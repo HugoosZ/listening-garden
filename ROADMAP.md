@@ -2,7 +2,7 @@
 
 **Objetivo.** Convertir las exportaciones personales de escucha en playlists que cada persona pueda explicar, ajustar y llevar a su servicio de música. El primer caso de uso es recuperar música propia y dosificar los descubrimientos. La preparación corre localmente, una vez por entrega de datos. Cada pedido reutiliza el perfil.
 
-**Estado del proyecto.** La importación de Spotify, el perfil, la lista histórica y la evaluación reproducible están implementados y validados. El hito de enriquecimiento y descubrimiento se cerró con el piloto validado. El [README](README.md) documenta los comandos disponibles. Los ejemplos del roadmap son ficticios y las casillas distinguen lo comprobado de las funciones pendientes.
+**Estado del proyecto.** Implementados los hitos 1 a 5.5. La CLI local prepara Spotify, evalúa el historial, recupera favoritas y distribuye candidatas de una receta editorial JSON. El piloto compara estrategias sobre respuestas guardadas. Sigue pendiente el hito 6, que construirá la receta a partir de un pedido y retomará el trabajo entre conversaciones. El [README](README.md) documenta los comandos disponibles. El YAML de la sección 6 describe la intención futura.
 
 ## 1. Qué debería poder pedir una persona
 
@@ -197,7 +197,7 @@ Los temas recurrentes son una cola de prioridad. No se exige clasificar esa cola
 
 ### Ampliación por rondas
 
-El hito 4 permite ajustar cada consulta manualmente con `--max-artists` y `--per-artist`. El hito 5 automatizará la decisión de hacer otra ronda cuando falten descubrimientos o reservas. Por ejemplo, si el pedido requiere seis descubrimientos y solo hay una pista elegible, quedan cinco cupos por cubrir. La radio parte del artista, por lo que cambiar de canción dentro del mismo artista con los mismos parámetros equivale a pedir la misma consulta.
+El hito 4 permite ajustar cada consulta manualmente con `--max-artists` y `--per-artist`. El hito 5 compara decisiones de ampliación sin conexión sobre capturas de tres tamaños. La búsqueda adaptativa en vivo queda pendiente. El hito 5.5 permite reintentar fallos sin repetir las consultas de radio válidas. Por ejemplo, si el pedido requiere seis descubrimientos y solo hay una pista elegible, quedan cinco cupos por cubrir. La radio parte del artista, por lo que cambiar de canción dentro del mismo artista con los mismos parámetros equivale a pedir la misma consulta.
 
 **Reglas candidatas del hito 5.** Los incrementos, umbrales y tamaños de reserva son ejemplos para comparar. La lista queda abierta a otras reglas y a combinar las que funcionen bien.
 
@@ -371,6 +371,7 @@ En una etapa posterior cruzar solo pistas publicadas con escuchas posteriores a 
 | [x] | 3. Evaluación reproducible | `garden evaluate` ejecuta A y B por corte, guarda un informe privado y registra los parámetros utilizados. La validación usa tres cortes del piloto y una ventana parcial posterior. |
 | [x] | 4. Enriquecimiento y descubrimiento | `garden discover` recupera metadatos con procedencia, reutiliza caché y contrasta candidatas con el historial. Hito cerrado tras la revisión final del fix. Se comprobó en vivo la búsqueda por título y artista y una consulta ampliada de 30 grabaciones. |
 | [x] | 5. Generación de lotes | Se validaron lotes de 3 y 10 listas de 30 pistas con repetición limitada, exclusividad y orden inverso. Se compararon la heurística y CP-SAT con las mismas candidatas, y las reglas de búsqueda en pop alternativo, hip hop y electrónica. |
+| [x] | 5.5. Consolidación y calidad musical | Se revisan ediciones antes de elegir olvidadas y se recalcula la novedad sobre el historial completo. Los lotes admiten solo conocidas, contemplan coprincipales y validan topes, faltantes y huellas. Hay pruebas de fallos parciales, reintentos y selección individual. |
 | [ ] | 6. Agente y reanudación | Con instrucciones compartidas y un único pedido, el usuario puede interrumpir el flujo y retomarlo desde otro chat sin repetir trabajo confirmado. |
 | [ ] | 7. Resolución y publicación | Verificar éxito completo, omisión, versión ambigua, reintento y lectura incompleta. Informar por destino con resumen y solo excepciones. La prueba manual previa en ambas apps acredita el flujo de interfaz con una pista. Falta validar la integración del proyecto. |
 | [ ] | 8. Otras fuentes y portabilidad | Con una exportación de Apple Music se valida su esquema, se incorporan eventos y se resuelven coincidencias entre servicios. Otra persona puede repetir el flujo con sus propios datos. |
@@ -476,8 +477,10 @@ Como política inicial de comparación se conserva la alternancia de referencias
 
 ### Política automática de repetición y asignación
 
-- Con 2–3 listas se usa exclusividad y se prueba CP-SAT. Con 4–9 se parte con la heurística exclusiva. Si quedan cupos libres o el peor puntaje relativo cae por debajo del 97 %, se prueba el solver. Si persiste el problema, se consideran hasta dos apariciones y se acepta ese resultado solo si cubre más cupos o logra un mejor puntaje para la peor lista con los mismos cupos. El 97 % es un umbral inicial del piloto. Con 10 o más listas se usa la heurística con hasta dos apariciones. Una sola lista se arma con la heurística.
-- El argumento `--max-lists-per-recording` tiene prioridad sobre `limits.max_lists_per_recording` en la receta. Cualquiera de los dos prevalece sobre el tamaño del lote. Si se exige exclusividad, el modo automático conserva ese límite incluso si quedan vacantes. El extra opcional `solver` habilita la búsqueda de CP-SAT con tres segundos en total. Si el solver falta o no mejora al asignador inicial, se puede conservar la heurística con los mismos límites. El informe registra el método y la política efectivos.
+Las tablas del hito 5 recogen experimentos históricos anteriores al cierre del 5.5. Los resultados vigentes se registran al final de esta sección.
+
+- Con 2–3 listas se usa exclusividad y se prueba CP-SAT. Con 4–9 se parte con la heurística exclusiva. Si quedan cupos libres o el peor puntaje relativo cae por debajo del 97 %, se prueba el solver. Si persiste el problema, se consideran hasta dos apariciones y se acepta ese resultado solo si cubre más cupos o logra un mejor puntaje para la peor lista con los mismos cupos. El 97 % es un umbral inicial del piloto. Con 10 o más listas se usa la heurística con hasta dos apariciones. Desde el hito 5.5, una lista aprovecha la referencia independiente si mejora cobertura o encaje.
+- El argumento `--max-lists-per-recording` tiene prioridad sobre `limits.max_lists_per_recording` en la receta. Cualquiera de los dos prevalece sobre el tamaño del lote. Si se exige exclusividad, el modo automático conserva ese límite incluso si quedan vacantes. El extra opcional `solver` habilita la búsqueda de CP-SAT con tres segundos por resolución, incluidas las referencias individuales. Si el solver falta o no mejora al asignador inicial, se puede conservar la heurística con los mismos límites. El informe registra el método y la política efectivos.
 - Se probaron las primeras 3, 5 y 10 listas de la receta privada y las mismas capturas, con 24 conocidas y 6 descubrimientos por lista. Los porcentajes siguientes comparan con la selección independiente de la CLI para cada lista. La comparación histórica de asignadores usó selecciones independientes optimizadas con CP-SAT.
 
 | Pedido | Método efectivo | Cupos | Grabaciones repetidas | Peor puntaje relativo |
@@ -503,6 +506,38 @@ En electrónica, con las mismas respuestas de radio y cinco consultas como presu
 
 En la segunda ronda de QA, se reprodujo el problema de zona horaria con la receta de diez listas y las capturas guardadas. Antes de la corrección, 8 de 10 listas variaron en pistas o en su orden entre UTC y `America/Santiago`. Después, los lotes de 3, 5 y 10 dieron las mismas selecciones en ambas zonas y completaron 90/90, 150/150 y 300/300 cupos, respectivamente. La comparación de electrónica devolvió el mismo informe en ambas zonas con el presupuesto de cinco consultas simuladas sobre la captura. Pasaron 30 pruebas automatizadas.
 
+### Hito 5.5 · Consolidación y calidad musical
+
+**Revisión del 31 de diciembre de 2026.** Punto de partida `6e2c6f6`. Los ID exactos preservan grabaciones y métricas. Una segunda comparación de títulos y créditos detecta versiones dudosas sin mezclar conteos. Una reproducción en una cuenta acredita actividad. El reconocimiento personal y el gusto requieren evidencia adicional.
+
+| Módulo | Responsabilidad |
+|---|---|
+| `identity.py` y `recordings.py` | Normalizar títulos, conservar créditos y contrastar identidades, versiones y alias. |
+| `candidates.py` | Preparar conocidas y externas, documentar ediciones, ordenar y componer la salida. |
+| `snapshots.py` y `pilot.py` | Validar y reclasificar capturas al corte, separar errores y reintentar consultas pendientes. |
+| `batch.py` y `batch_solver.py` | Repartir los cupos, contar coprincipales y conservar la mejor solución individual. |
+| `validation.py` y `runs.py` | Verificar las restricciones tras la selección o una reordenación. Registrar huellas de historial, receta y capturas, parámetros, versiones y día UTC. |
+
+**Resultados verificados sobre la exportación local.** Dos importaciones en una base temporal reprodujeron 404.999 eventos, 32.729 IDs y 7.828 ediciones con tres días significativos. La reducción de eventos requiere `--allow-smaller`. Los aciertos de recencia por ID en las ventanas 2023 a 2026 parcial se mantuvieron en 97, 90, 92 y 92 de 100.
+
+Para olvidadas de 2018–2021 al 4 de noviembre de 2026 se pasó de 22 coincidencias recientes en 30 puestos a cero, y de dos puestos duplicados a cero. Quedaron 157 candidatas. El filtro revisa otras ediciones antes de limitar la selección y exige otra canción del artista.
+
+**Prueba de lote.** Receta de diez listas, 24 conocidas y 6 descubrimientos por lista, cuatro capturas locales de repetición, días UTC y OR-Tools 9.15.6755. Las seis candidatas inicialmente sospechosas de un mismo estilo se sustituyeron. Las 60 apariciones externas del nuevo lote automático corresponden a 51 MBID distintos. La verificación de identidad es conservadora y no demuestra que nadie haya oído una pista por otras vías.
+
+| Pedido | Cupos | Repetidas | Peor encaje relativo |
+|---|---:|---:|---:|
+| 3 automático | 90/90 | 0 | 99,31 % |
+| 5 automático | 150/150 | 0 | 97,90 % |
+| 10 automático | 300/300 | 26 | 99,30 % |
+| 10 exclusivo | 300/300 | 0 | 96,64 % |
+| 10 solo conocidas, 24 por lista | 240/240 | 19 | 99,13 % |
+
+El encaje mide conservación de la puntuación editorial. Las 649 candidatas iniciales tenían notas de 4 o 5. El agente del hito 6 deberá justificar y contrastar la preselección. Invertir entradas y cambiar entre UTC y Santiago conservó las selecciones y el orden para 3, 5 y 10. Las cuatro capturas de repetición tuvieron 60 respuestas válidas y 26 fichas sin resolver. Con las cuatro capturas originales, 22 consultas fallidas dejan 280/300 puestos. Se informa cobertura parcial además del número de vacantes.
+
+**Verificación local.** Pasaron 41 pruebas con solver, y 40 con una omitida en el entorno sin solver. La prueba de reintento empleó un proveedor simulado. No hubo consultas en vivo ni publicación en esta revisión. Los JSON originales y las capturas previas siguen intactos.
+
+**Prueba de entrada del hito 6.** Pedir 30 temas de R&B y pop, seis sin registro, sin una receta editorial previa. Interrumpir tras la captura y reanudar desde otro chat. Verificar las huellas, regenerar solo las etapas afectadas y ejecutar `validate-batch` después de ordenar. Repetir con 100 % conocidas sin red. Distinguir falta de candidatas, fallos de proveedor y problemas de asignación. La publicación corresponde al hito 7.
+
 ## 10. Registro de decisiones
 
 | Hito | Motivo | Decisión y revisión pendiente |
@@ -518,5 +553,6 @@ En la segunda ronda de QA, se reprodujo el problema de zona horaria con la recet
 | Hito 3 | Los rankings y las sugerencias de sesión responden a objetivos distintos. | Mantener días ponderados por recencia como referencia general. Evaluar hasta cinco vecinos cuando haya pista inicial y evidencia suficiente. |
 | Hito 4 | Cerrado el 29 de diciembre de 2026. QA final del fix `a8a49c4` con 16 pruebas y una consulta ampliada de 30/30 fichas. | Confirmar equivalencias por identidad de grabación y retener versiones dudosas. Un remix sin registro puede contar como descubrimiento fuera del modo estricto. La cobertura de etiquetas de grabación sigue siendo irregular. |
 | Hito 5 | Los lotes de 3, 5 y 10 llenaron todos sus cupos. Se comprobó la prioridad de preferencias explícitas. | Aplicar la política automática por tamaño y usar CP-SAT como extra opcional para exclusividad. |
+| Hito 5.5 · 31 dic 2026 | Las ediciones de una misma plataforma ya producen falsos descubrimientos y olvidadas. | Adelantar la detección de versiones sin fusionar IDs por texto. Mantener la integración de Apple y la equivalencia entre servicios en el hito 8. |
 
 Al cerrar cada hito, actualizar su estado y añadir una fila con fecha, decisión, evidencia, restricciones pendientes y referencia al cambio. Conservar mediciones, ejemplos personales y reportes de cada ejecución bajo `data/`. El roadmap documenta el comportamiento compartido del proyecto.

@@ -167,7 +167,8 @@ class GardenTest(unittest.TestCase):
         self.assertIn("--allow-invalid", error)
         self.assertEqual(self.cli("profile", "--top", "10"), before)
 
-        report = self.prepare("--allow-invalid")
+        self.assertIn("--allow-smaller", self.prepare("--allow-invalid", success=False))
+        report = self.prepare("--allow-invalid", "--allow-smaller")
         self.assertEqual((report["read"], report["plays"], report["excluded"]), (3, 1, 2))
         self.assertEqual(self.cli("profile", "--top", "10")["top_tracks"][0]["title"], "Canción C")
 

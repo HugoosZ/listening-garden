@@ -90,7 +90,8 @@ class ImportError(Exception):
     """Error de entrega que se puede mostrar sin exponer filas."""
 
 
-def prepare(database: Path, source: str, directory: Path, *, allow_invalid: bool = False) -> dict:
+def prepare(database: Path, source: str, directory: Path, *, allow_invalid: bool = False,
+            allow_smaller: bool = False) -> dict:
     adapter = SOURCES[source]
     files = adapter.export_files(directory)
     if not files:
@@ -163,6 +164,13 @@ def prepare(database: Path, source: str, directory: Path, *, allow_invalid: bool
             ) = 1
         """)
         active, = db.execute("SELECT count(*) FROM reconciled").fetchone()
+
+        previous, = db.execute("SELECT count(*) FROM plays WHERE source = ?", [source]).fetchone()
+        if active < previous and not allow_smaller:
+            raise ImportError(
+                f"La entrega reduciría el historial de {previous} a {active} eventos. "
+                "Verifica que esté completa o usa --allow-smaller para aceptar la reducción."
+            )
 
         # Conservar equivalencias existentes. Un adaptador nuevo puede aportar
         # IDs de su propia fuente sin reemplazar escuchas de las demás.

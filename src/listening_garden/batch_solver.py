@@ -3,7 +3,8 @@
 from collections import defaultdict
 from time import monotonic
 
-from .batch import Assignment, assignment_value, preference
+from .batch import Assignment, assignment_value
+from .candidates import preference
 
 
 TIME_LIMIT_SECONDS = 3
@@ -25,8 +26,9 @@ def solve(initial: Assignment, baselines: dict[str, int]) -> tuple[Assignment, d
     scores = defaultdict(list)
     for (name, item), chosen in zip(entries, selected):
         quotas[name, item.novelty].append(chosen)
-        artists[item.artist].append(chosen)
-        local_artists[name, item.artist].append(chosen)
+        for artist in item.artists:
+            artists[artist].append(chosen)
+            local_artists[name, artist].append(chosen)
         if item.album:
             albums[name, item.album].append(chosen)
         songs[item.identity].append(chosen)
