@@ -91,6 +91,23 @@ def eligible(number, artist):
 
 
 class CandidateSelectionTest(unittest.TestCase):
+    def test_stronger_labels_cannot_hide_a_known_alias_or_end_the_search_early(self):
+        first = candidate(1, "Uno", scope="artist")
+        bridge = candidate(2, "Dos")
+        heard = candidate(3, "Tres", history="known")
+        first["equivalent_mbids"] = [bridge["mbid"]]
+        bridge["equivalent_mbids"] = [heard["mbid"]]
+        report, _ = run_strategy(
+            "fixed", [{"style": "Soul"}] * 3, {
+                (0, "base"): response(0, "base", first),
+                (1, "base"): response(1, "base", candidate(1, "Uno"), bridge),
+                (2, "base"): response(2, "base", heard, candidate(4, "Cuatro")),
+            }, {"Soul": {"soul"}}, set(), [], known_count=0, new_count=1, reserve_count=0,
+            budget=3, max_per_artist=2, min_style_strength=1,
+        )
+        self.assertEqual(report["queries"], 3)
+        self.assertEqual(report["selected_discovery_mbids"], [candidate(4, "Cuatro")["mbid"]])
+
     def test_reserves_known_capacity_and_excludes_weak_or_already_heard_candidates(self):
         local = [{"title": "Favorita", "artist": "Uno"}]
         known, discoveries, _ = select_tracks(

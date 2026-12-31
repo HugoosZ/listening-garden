@@ -180,6 +180,34 @@ def candidate_tags(item: dict) -> list[dict]:
     ]
 
 
+def release_fields(item: dict) -> dict:
+    release = item.get("release") or {}
+    return {
+        "album": release.get("name") or None,
+        "album_artist": release.get("album_artist_name") or None,
+        "release_mbid": mbid(release.get("mbid")),
+    }
+
+
+def recording_metadata(client: CatalogClient, ids: list[str]) -> dict:
+    parameters = {"recording_mbids": ",".join(ids)}
+    path = "metadata/recording/"
+    try:
+        return client.get("listenbrainz", path, **parameters, inc="artist tag release")
+    except CatalogError:
+        # Conservar la consulta de descubrimiento si falla el enriquecimiento de álbum.
+        tracks = client.get("listenbrainz", path, **parameters, inc="artist tag")
+        try:
+            releases = client.get("listenbrainz", path, **parameters, inc="release")
+        except CatalogError:
+            return tracks
+        return {
+            identity: {**item, "release": (releases.get(identity) or {}).get("release")}
+            if item is not None else None
+            for identity, item in tracks.items()
+        }
+
+
 def discovery_results(client: CatalogClient, artist_id: str, mode: str,
                       max_artists: int, max_recordings: int) -> dict[str, list[dict]]:
     result = client.get("listenbrainz", f"lb-radio/artist/{artist_id}", mode=mode,
@@ -243,6 +271,12 @@ def merge_equivalent(client: CatalogClient, candidates: list[dict], seed: dict,
             for variant in variants:
                 values.extend(value for value in variant[field] if value not in values)
             chosen[field] = values
+        release = next((item for item in variants if item.get("release_mbid")), None)
+        if release is None:
+            release = next((item for item in variants if item.get("album")), None)
+        if release:
+            chosen.update(album=release.get("album"), album_artist=release.get("album_artist"),
+                          release_mbid=release.get("release_mbid"))
         if recording := confirmed.get(identity):
             credits = recording["artist-credit"]
             title, artist = recording["title"], credit_name(credits)
@@ -297,8 +331,7 @@ def discover_from_seed(history: History, client: CatalogClient, seed: dict, *, m
     items = {}
     ids = sorted(matches)
     for start in range(0, len(ids), 20):
-        items.update(client.get("listenbrainz", "metadata/recording/",
-                                recording_mbids=",".join(ids[start:start + 20]), inc="artist tag"))
+        items.update(recording_metadata(client, ids[start:start + 20]))
 
     candidates = []
     unresolved = []
@@ -319,6 +352,7 @@ def discover_from_seed(history: History, client: CatalogClient, seed: dict, *, m
             status, evidence = "possible_version", "same_song_as_seed"
         candidates.append({
             "mbid": identity, "title": name, "artist": artist_name, "isrcs": isrcs,
+            **release_fields(item),
             "disambiguation": None,
             "spotify_uris": sorted(links), "tags": candidate_tags(item),
             "history_status": status, "history_evidence": evidence,

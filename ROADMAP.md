@@ -240,7 +240,6 @@ limits:
   max_tracks_per_album_per_list: 2
   max_tracks_per_artist_in_batch: 6
   max_lists_per_recording: 2  # Ejemplo de límite explícito. Omitir para usar el modo automático.
-  prefer_unique_recordings: true
 engine:
   strategy: auto
   clusters: auto
@@ -490,6 +489,19 @@ Como política inicial de comparación se conserva la alternancia de referencias
 | 10, exigir exclusividad | CP-SAT con exclusividad | 300/300 | 0 | 97,30 % |
 
 En el lote de cinco, CP-SAT recuperó suficiente encaje para mantener la exclusividad. La prueba sintética también cubre el caso en que permitir repeticiones llena un cupo faltante y confirma que una exclusividad explícita se respeta en ese mismo escenario.
+
+### QA del hito 5
+
+- El lote y el piloto resuelven cadenas de identificadores equivalentes antes de contar descubrimientos. Una coincidencia conocida o dudosa bloquea todo el grupo. Al comparar reglas, el cruce de identidad es común a toda la captura y cada regla obtiene candidatas de las rondas que consulta.
+- El tope por álbum usa el MBID de lanzamiento cuando existe, independientemente del crédito de cada pista. Si falta, se agrupa por título y crédito de álbum normalizados, con el artista de la pista como aproximación si falta el crédito. Se puede usar el mismo tope que un lanzamiento identificado si hay un único MBID para esa combinación. El informe indica la cobertura y cuenta las pistas sin datos de álbum. El lote también aplica los límites de la receta por artista, álbum y lote, y rechaza campos desconocidos. Una captura inválida informa el nombre del archivo y su campo.
+- El perfil, el piloto y el lote convierten a día UTC en la consulta de historial. El corte y el mínimo de días se calculan con la misma regla aunque DuckDB esté configurado en otra zona. Las pruebas sintéticas cubren escuchas alrededor de medianoche y álbumes homónimos de artistas distintos, con y sin MBID.
+- CP-SAT optimiza cada referencia individual para medir la calidad del lote y aplicar el umbral de 97 %. El informe marca si se obtuvo un óptimo o una estimación. La ejecución de QA obtuvo referencias óptimas para todas las listas.
+
+Se repitieron los lotes con el mismo historial y las mismas candidatas, agregando los lanzamientos recuperados de ListenBrainz. Se completaron 90/90, 150/150 y 300/300 cupos con 24 conocidas y 6 descubrimientos por lista. Invertir las diez listas y el orden de las capturas conservó el resultado. Las 60 apariciones de descubrimiento del lote automático de diez tuvieron datos de álbum. Al exigir exclusividad se completaron los 300 cupos sin repeticiones y el peor puntaje relativo fue 96,67 % con la referencia independiente optimizada.
+
+En electrónica, con las mismas respuestas de radio y cinco consultas como presupuesto, la regla fija obtuvo cinco descubrimientos y cero reservas en cuatro consultas. Ampliar pistas por artista obtuvo seis descubrimientos y dos reservas en tres consultas. Los informes privados están bajo `data/pilot/qa-hito-5/`.
+
+En la segunda ronda de QA, se reprodujo el problema de zona horaria con la receta de diez listas y las capturas guardadas. Antes de la corrección, 8 de 10 listas variaron en pistas o en su orden entre UTC y `America/Santiago`. Después, los lotes de 3, 5 y 10 dieron las mismas selecciones en ambas zonas y completaron 90/90, 150/150 y 300/300 cupos, respectivamente. La comparación de electrónica devolvió el mismo informe en ambas zonas con el presupuesto de cinco consultas simuladas sobre la captura. Pasaron 30 pruebas automatizadas.
 
 ## 10. Registro de decisiones
 

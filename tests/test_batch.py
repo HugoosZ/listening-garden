@@ -1,4 +1,5 @@
 from collections import Counter
+from datetime import date
 from io import StringIO
 import json
 from pathlib import Path
@@ -9,10 +10,11 @@ from uuid import UUID
 
 import duckdb
 
-from listening_garden.batch import Candidate, Limits, allocate, assign_batch
+from listening_garden import profile
+from listening_garden.batch import Candidate, Limits, allocate, assign_batch, build_batch, prepare_pools, read_candidates
 from listening_garden.cli import main
 from listening_garden.importing import manifest_fingerprint
-from listening_garden.pilot import song_identity
+from listening_garden.pilot import known_tracks, song_identity
 from test_garden import track
 
 
@@ -22,6 +24,130 @@ def choice(title, artist, fit, novelty="known"):
 
 
 class BatchTest(unittest.TestCase):
+    def test_known_tracks_and_profile_use_utc_near_midnight(self):
+        rows = [
+            track("Local", "2024-01-02", time="01:00:00Z"),
+            track("Local", "2024-01-02", time="05:00:00Z"),
+            track("Local", "2024-01-03", time="05:00:00Z"),
+            track("UTC", "2024-01-01", time="23:30:00Z"),
+            track("UTC", "2024-01-02", time="02:30:00Z"),
+            track("UTC", "2024-01-03", time="02:30:00Z"),
+            track("UTC", "2024-01-04", time="01:00:00Z"),
+        ]
+        cutoff = date(2024, 1, 3)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / "garden.duckdb"
+            (root / "Streaming_History_Audio_2024.json").write_text(json.dumps(rows))
+            with patch("builtins.print"):
+                self.assertEqual(main(["--db", str(database), "prepare", "--source", "spotify",
+                                       "--input", directory]), 0)
+            results = []
+            for zone in ("UTC", "America/Santiago"):
+                with duckdb.connect(str(database), read_only=True) as db:
+                    db.execute("SET TimeZone = ?", [zone])
+                    known = known_tracks(db, cutoff)
+                    self.assertEqual([(row["title"], row["meaningful_days"]) for row in known],
+                                     [("Canción UTC", 3)])
+                    summary = profile.summarize(db, cutoff, profile.MIN_PLAY_MS, top=2)
+                    self.assertEqual(db.execute("SELECT current_setting('TimeZone')").fetchone(), (zone,))
+                    self.assertEqual(profile.cutoff(db, None), date(2024, 1, 4))
+                self.assertEqual(summary["events"], 6)
+                results.append((known, summary))
+            self.assertEqual(results[0], results[1])
+
+    def test_homonymous_albums_do_not_share_a_cap(self):
+        first = choice("Primera", "Uno", 5)
+        second = choice("Segunda", "Dos", 4)
+        for item in (first, second):
+            item.track["album"] = "Grandes éxitos"
+        limits = Limits(known=2, new=0, per_album=1)
+        for release in (None, str(UUID(int=12))):
+            with self.subTest(release=release):
+                first.track["release_mbid"] = release
+                pools = prepare_pools({"A": [first, second]})
+                selected = allocate(pools, limits).lists["A"]
+                self.assertEqual(set(selected), {first.identity, second.identity})
+
+    def test_same_album_credit_can_link_to_a_release(self):
+        first = choice("Primera", "Intérprete uno", 5)
+        second = choice("Segunda", "Intérprete dos", 4)
+        release = str(UUID(int=12))
+        first.track.update(album="Grandes éxitos", album_artist="Artista del álbum", release_mbid=release)
+        second.track.update(album="Grandes éxitos", album_artist="Artista del álbum")
+        unrelated = choice("Tercera", "Artista del álbum", 3)
+        unrelated.track.update(album="Grandes éxitos", album_artist="Otro artista")
+        pools = prepare_pools({"A": [first, second, unrelated]})
+        self.assertEqual([item.album == first.album for item in pools["A"]], [True, True, False])
+        limits = Limits(known=3, new=0, per_album=1)
+        selected = allocate(pools, limits).lists["A"]
+        self.assertEqual(set(selected), {first.identity, unrelated.identity})
+
+    def test_capture_equivalence_is_transitive_and_independent_of_order(self):
+        first, alias, heard = (str(UUID(int=n)) for n in range(1, 4))
+        tracks = [
+            {"mbid": first, "title": "Una", "equivalent_mbids": [alias], "history_status": "not_in_history"},
+            {"mbid": alias, "title": "Dos", "equivalent_mbids": [heard], "history_status": "not_in_history"},
+            {"mbid": heard, "title": "Tres", "equivalent_mbids": [], "history_status": "known"},
+        ]
+        snapshots = [
+            {"version": 1, "input_manifest_sha256": "fixture", "as_of": "2024-01-01",
+             "queries": [{"candidates": [{**item, "artist": "Artista"}]}]}
+            for item in tracks
+        ]
+        recipe = {"playlists": [{"name": "Lista", "known": [], "discoveries": [
+            {"mbid": identity, "fit": 4, "reason": "Prueba"} for identity in (first, alias)
+        ]}]}
+        with patch("listening_garden.batch.manifest_fingerprint", return_value="fixture"), patch(
+            "listening_garden.pilot.known_tracks", return_value=[],
+        ):
+            for order in (snapshots, list(reversed(snapshots))):
+                pools, evidence = read_candidates(None, recipe, order)
+                self.assertEqual(pools["Lista"], [])
+                self.assertEqual(evidence["unavailable"]["Lista"]["discovery"], 2)
+
+    def test_album_cap_groups_different_credits_and_verifies_recipe_limits(self):
+        release = str(UUID(int=12))
+        pools = {"A": [
+            Candidate((str(n),), "known", 5, {
+                "title": f"Tema {n}", "artist": f"Crédito {n}", "album": f"Edición {n}",
+                "release_mbid": release, "meaningful_days": 3,
+            })
+            for n in range(3)
+        ]}
+        pools["A"].append(choice("Otra", "Crédito 0", 4))
+        pools["A"][-1].track["meaningful_days"] = 3
+        recipe = {"limits": {"max_tracks_per_artist_per_list": 1,
+                             "max_tracks_per_artist_in_batch": 1,
+                             "max_tracks_per_album_per_list": 1}}
+        with patch("listening_garden.batch.read_candidates", return_value=(pools, {})):
+            report = build_batch(None, recipe, [], Limits(known=4, new=0))
+            recipe["limits"]["prefer_unique_recordings"] = True
+            with self.assertRaisesRegex(ValueError, "prefer_unique_recordings"):
+                build_batch(None, recipe, [], Limits())
+        self.assertEqual(report["playlists"]["A"]["known"], 2)
+        self.assertEqual(report["playlists"]["A"]["album_coverage"]["release_mbid"], 1)
+        self.assertEqual(report["playlists"]["A"]["album_coverage"]["unknown"], 1)
+        self.assertEqual(report["limits"]["per_artist"], 1)
+        self.assertEqual(report["limits"]["artist_in_batch"], 1)
+
+    def test_independent_score_is_optimized_when_solver_is_installed(self):
+        try:
+            import ortools
+        except ModuleNotFoundError:
+            self.skipTest("Extra solver no instalado")
+        from listening_garden.batch import independent_baselines
+
+        # La primera elección (X/Uno) bloquea las dos alternativas por álbum y artista.
+        tracks = [("X", "Uno", "Compartido", 5), ("Y", "Uno", "Otro", 4), ("Z", "Dos", "Compartido", 4)]
+        pool = [Candidate((title,), "known", fit, {"title": title, "artist": artist, "album": album})
+                for title, artist, album, fit in tracks]
+        pool[0].track["album_artist"] = pool[2].track["album_artist"] = "Amigos"
+        limits = Limits(known=2, new=0, per_album=1, per_artist=1)
+        baselines, statuses = independent_baselines({"A": pool}, limits)
+        self.assertEqual(statuses["A"], "optimal")
+        self.assertEqual(sum(item.fit for item in baselines["A"]), 8)
+
     def test_medium_batch_only_relaxes_automatic_exclusivity_when_it_helps(self):
         shared = choice("Compartida", "Uno", 5)
         pools = {"A": [shared], "B": [shared]}
@@ -121,3 +247,11 @@ class BatchTest(unittest.TestCase):
                                        *snapshots, "--known", "1", "--new", "1", "--output", str(override),
                                        "--max-lists-per-recording", "1"]), 0)
             self.assertEqual(json.loads(override.read_text())["limits"]["max_lists"], 1)
+            invalid = root / "captura-invalida.json"
+            invalid.write_text(json.dumps({"version": 1, "input_manifest_sha256": stamp,
+                                           "as_of": "2024-01-03", "queries": None}))
+            with patch("sys.stderr", StringIO()) as stderr, self.assertRaises(SystemExit) as error:
+                main(["--db", str(database), "batch", "--recipe", str(recipe),
+                      "--capture", str(invalid), "--output", str(root / "invalid.json")])
+            self.assertEqual(error.exception.code, 1)
+            self.assertIn("Captura captura-invalida.json: campo queries inválido", stderr.getvalue())

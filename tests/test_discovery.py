@@ -11,7 +11,7 @@ from uuid import UUID
 
 from listening_garden.catalog import CatalogClient, CatalogError, MAX_ATTEMPTS
 from listening_garden.cli import main
-from listening_garden.discovery import History, discovery_results, merge_equivalent, resolve_seed
+from listening_garden.discovery import History, discovery_results, merge_equivalent, recording_metadata, resolve_seed
 from test_garden import track
 
 
@@ -20,6 +20,17 @@ def identity(number: int) -> str:
 
 
 class DiscoveryTest(unittest.TestCase):
+    def test_metadata_keeps_discoveries_when_release_enrichment_fails(self):
+        mid = identity(1)
+        recording = {"recording": {"name": "Pista"}}
+        release = {"mbid": identity(2), "name": "Álbum"}
+        invalid = CatalogError("respuesta inválida")
+        client = Mock()
+        client.get.side_effect = [invalid, {mid: recording}, {mid: {"release": release}}]
+        self.assertEqual(recording_metadata(client, [mid]), {mid: {**recording, "release": release}})
+        client.get.side_effect = [invalid, {mid: recording}, invalid]
+        self.assertEqual(recording_metadata(client, [mid]), {mid: recording})
+
     def test_discover_resolves_and_excludes_known_and_ambiguous_from_novelty(self):
         seed, alternate, artist = map(identity, (1, 2, 3))
         familiar, variant, new, duplicate, missing, linked, clean = map(identity, range(4, 11))
@@ -54,6 +65,9 @@ class DiscoveryTest(unittest.TestCase):
                   "tag": {"recording": [{"tag": "pop", "count": 1}]}
                   if mid == new else {"artist": [{"tag": "soul"}]}}
             for mid, (name, extra) in fields.items()
+        }
+        metadata[duplicate]["release"] = {
+            "mbid": identity(16), "name": "Álbum de prueba", "album_artist_name": "Crédito del lanzamiento",
         }
 
         recordings = {
@@ -121,6 +135,9 @@ class DiscoveryTest(unittest.TestCase):
             self.assertEqual(report["coverage"]["by_seed_genre"][0]["with_matching_tag"]["recording"], 1)
             candidates = {item["mbid"]: item for item in report["candidates"]}
             self.assertEqual(candidates[new]["equivalent_mbids"], [duplicate])
+            self.assertEqual(candidates[new]["release_mbid"], identity(16))
+            self.assertEqual(candidates[new]["album"], "Álbum de prueba")
+            self.assertEqual(candidates[new]["album_artist"], "Crédito del lanzamiento")
             self.assertEqual(candidates[clean]["equivalent_mbids"], [])
             self.assertEqual(candidates[clean]["disambiguation"], "clean")
             self.assertEqual(len(candidates[new]["provenance"]), 2)

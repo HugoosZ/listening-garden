@@ -7,6 +7,8 @@ from datetime import date, datetime, timezone
 from . import discovery, profile
 from .catalog import CatalogClient, CatalogError, mbid
 from .importing import manifest_fingerprint
+from .recordings import RecordingIndex, song_identity, track_ids
+from .snapshots import validate_snapshot
 
 
 QUERY_SIZES = {"base": (3, 2), "more_tracks": (3, 4), "more_artists": (5, 2)}
@@ -84,18 +86,6 @@ def known_tracks(db, as_of: date) -> list[dict]:
         WHERE meaningful_days >= ? AND title IS NOT NULL AND artist IS NOT NULL
         ORDER BY {profile.RECENT_ORDER}
     """, [profile.MIN_PLAY_MS, as_of, as_of, profile.HALF_LIFE_DAYS, MIN_KNOWN_DAYS]))
-
-
-def song_identity(track: dict) -> tuple[str, str]:
-    return discovery.song_key(track["title"]), discovery.lead_credit_key(track["artist"])
-
-
-def track_ids(track: dict) -> set[tuple[str, str]]:
-    ids = {(item["source"], item["id"]) for item in (track.get("identifiers") or ())}
-    ids.update(("spotify", uri) for uri in track.get("spotify_uris", ()))
-    if track.get("mbid"):
-        ids.update(("musicbrainz", identity) for identity in [track["mbid"], *track["equivalent_mbids"]])
-    return ids
 
 
 def style_match(track: dict, styles: dict[str, set[str]], preferred: str) -> tuple[str | None, int]:
@@ -177,8 +167,7 @@ def next_query(strategy: str, queries: dict, attempted: set, rounds: list[dict],
 
 def compare(db, capture: dict, recipe: dict, *, known_count: int, new_count: int,
             reserve_count: int, budget: int, max_per_artist: int, min_style_scope: str) -> dict:
-    if not isinstance(capture, dict) or capture.get("version") != 1:
-        raise ValueError("La captura de descubrimiento debe tener versión 1.")
+    validate_snapshot(capture, for_pilot=True)
     if capture["input_manifest_sha256"] != manifest_fingerprint(db):
         raise ValueError("La captura corresponde a otra entrega del historial.")
     if not isinstance(recipe, dict) or not isinstance(recipe.get("styles"), dict) or not recipe["styles"]:
@@ -194,17 +183,11 @@ def compare(db, capture: dict, recipe: dict, *, known_count: int, new_count: int
     if not isinstance(excluded, list) or any(mbid(identity) is None for identity in excluded):
         raise ValueError("exclude_mbids debe contener MBID válidos.")
     exclusions = {mbid(identity) for identity in excluded}
-    references = capture.get("references")
-    if not isinstance(references, list) or not all(isinstance(ref, dict) and ref.get("style") in styles
-                                                  for ref in references):
+    references = capture["references"]
+    if any(ref["style"] not in styles for ref in references):
         raise ValueError("Todos los estilos de las referencias deben figurar en styles.")
-    rows = capture.get("queries")
-    if not isinstance(rows, list) or not all(
-        isinstance(row, dict) and type(row.get("reference")) is int
-        and 0 <= row["reference"] < len(references) and isinstance(row.get("kind"), str)
-        and row["kind"] in QUERY_SIZES and ("error" in row or isinstance(row.get("candidates"), list))
-        for row in rows
-    ):
+    rows = capture["queries"]
+    if any(row["kind"] not in QUERY_SIZES for row in rows):
         raise ValueError("La captura tiene consultas inválidas.")
     queries = {(query["reference"], query["kind"]): query for query in rows}
     if len(queries) != len(rows):
@@ -251,7 +234,11 @@ def run_strategy(strategy: str, references: list[dict], queries: dict, styles: d
     rounds = []
     attempted = set()
     candidates = {}
-    blocked = set()
+    # Las reglas ven candidatas solo al consultar una ronda. Comparten el mismo cruce de identidad.
+    identity_index = RecordingIndex([*known, *(item for query in queries.values()
+                                    for item in query.get("candidates", ()))])
+    excluded_groups = {identity_index.root(("musicbrainz", identity)) for identity in exclusions}
+    eligible_groups = set()
     selected_known, selected_new, reserves = select_tracks(
         candidates, known, known_count, new_count, max_per_artist, reserve_count,
     )
@@ -275,13 +262,15 @@ def run_strategy(strategy: str, references: list[dict], queries: dict, styles: d
 
         counts = Counter()
         for item in response["candidates"]:
-            identity = item["mbid"]
-            aliases = {identity, *item["equivalent_mbids"]}
+            identity = mbid(item["mbid"])
+            group = identity_index.group(item)
             if item["history_status"] != "not_in_history":
                 counts[item["history_status"]] += 1
-                blocked.update(aliases)
                 continue
-            if exclusions & aliases:
+            if group in identity_index.blocked:
+                counts["linked_to_history"] += 1
+                continue
+            if group in excluded_groups:
                 counts["excluded"] += 1
                 continue
             style, strength = style_match(item, styles, references[ref]["style"])
@@ -300,10 +289,15 @@ def run_strategy(strategy: str, references: list[dict], queries: dict, styles: d
                 candidates[identity]["references"].append(ref)
             if existing:
                 counts["duplicates"] += 1
-            else:
-                row["added"] += 1
-        eligibles = {identity: item for identity, item in candidates.items()
-                     if not blocked.intersection({identity, *item["equivalent_mbids"]})}
+        eligibles = {}
+        for item in sorted(candidates.values(), key=lambda row: (-row["style_strength"], row["mbid"])):
+            group = identity_index.group(item)
+            if group not in eligibles:
+                eligibles[group] = identity_index.with_aliases(item, group)
+                eligibles[group]["references"] = []
+            eligibles[group]["references"] = sorted(set(eligibles[group]["references"]) | set(item["references"]))
+        row["added"] = len(eligibles.keys() - eligible_groups)
+        eligible_groups = set(eligibles)
         previous_slots = len(selected_new) + len(reserves)
         selected_known, selected_new, reserves = select_tracks(
             eligibles, known, known_count, new_count, max_per_artist, reserve_count,

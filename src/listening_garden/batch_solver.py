@@ -28,7 +28,7 @@ def solve(initial: Assignment, baselines: dict[str, int]) -> tuple[Assignment, d
         artists[item.artist].append(chosen)
         local_artists[name, item.artist].append(chosen)
         if item.album:
-            albums[name, item.artist, item.album].append(chosen)
+            albums[name, item.album].append(chosen)
         songs[item.identity].append(chosen)
         scores[name].append(item.fit * chosen)
 
@@ -44,11 +44,10 @@ def solve(initial: Assignment, baselines: dict[str, int]) -> tuple[Assignment, d
     for name, baseline in baselines.items():
         if baseline:
             model.add(baseline * worst <= FIT_SCALE * sum(scores[name]))
-    stages = {
-        "slots": sum(selected),
-        "worst_fit": worst,
-        "total_fit": sum(sum(score) for score in scores.values()),
-    }
+    stages = {"slots": sum(selected)}
+    if baselines:
+        stages["worst_fit"] = worst
+    stages["total_fit"] = sum(sum(score) for score in scores.values())
     solver = cp_model.CpSolver()
     solver.parameters.num_workers = 1
     deadline = monotonic() + TIME_LIMIT_SECONDS

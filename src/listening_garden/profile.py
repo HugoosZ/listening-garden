@@ -11,10 +11,11 @@ MIN_PERSISTENT_SPAN_DAYS = 30
 RECENT_ORDER = "recent_score DESC, meaningful_days DESC, recording_id"
 
 # Los cortes son inclusivos y las consultas usan días UTC.
-HISTORY = """
+UTC_DAY = "(played_at AT TIME ZONE 'UTC')::DATE"
+HISTORY = f"""
 WITH history AS (
-    SELECT *, played_at::DATE AS day, played_ms >= ? AS meaningful
-    FROM plays WHERE played_at::DATE <= ?
+    SELECT *, {UTC_DAY} AS day, played_ms >= ? AS meaningful
+    FROM plays WHERE {UTC_DAY} <= ?
 ),
 credits AS (
     SELECT recording_id,
@@ -71,8 +72,7 @@ signals AS (
 
 
 def cutoff(db: duckdb.DuckDBPyConnection, as_of: date | None) -> date:
-    db.execute("SET TimeZone = 'UTC'")
-    latest, = db.execute("SELECT max(played_at::DATE) FROM plays").fetchone()
+    latest, = db.execute(f"SELECT max({UTC_DAY}) FROM plays").fetchone()
     if latest is None:
         raise ValueError("Importa un historial con garden prepare antes de consultar el perfil.")
     return as_of if as_of is not None else latest

@@ -59,13 +59,14 @@ def valid_recording(row: object) -> bool:
 
 
 def valid_metadata(item: object) -> bool:
-    if not optional_fields(item, recording=dict, artist=dict, tag=dict):
+    if not optional_fields(item, recording=dict, artist=dict, tag=dict, release=dict):
         return False
     recording = item.get("recording") or {}
     artist = item.get("artist") or {}
     tags = item.get("tag") or {}
     return (
-        optional_fields(recording, name=str, isrcs=list, url_rels=list)
+        optional_fields(item.get("release") or {}, name=str, mbid=str, album_artist_name=str)
+        and optional_fields(recording, name=str, isrcs=list, url_rels=list)
         and all(isinstance(code, str) for code in (recording.get("isrcs") or ()))
         and all(optional_fields(link, url=str) for link in (recording.get("url_rels") or ()))
         and optional_fields(artist, name=str, artists=list)

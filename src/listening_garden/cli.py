@@ -12,6 +12,7 @@ import duckdb
 from . import batch, discovery, evaluation, pilot, profile
 from .catalog import CatalogClient, CatalogError, mbid
 from .importing import SOURCES, ImportError, prepare
+from .snapshots import load_snapshot
 
 
 DEFAULT_DB = Path("data/garden.duckdb")
@@ -162,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
                     }
                 elif args.command == "pilot":
                     recipe = json.loads(args.recipe.read_text(encoding="utf-8"))
-                    capture = json.loads(args.capture.read_text(encoding="utf-8"))
+                    capture = load_snapshot(args.capture, for_pilot=True)
                     report = pilot.compare(db, capture, recipe, known_count=args.known,
                                            new_count=args.new, reserve_count=args.reserves,
                                            budget=args.budget, max_per_artist=args.max_per_artist,
@@ -179,7 +180,7 @@ def main(argv: list[str] | None = None) -> int:
                     if args.known + args.new == 0:
                         raise ValueError("Pide al menos una pista por playlist.")
                     recipe = json.loads(args.recipe.read_text(encoding="utf-8"))
-                    captures = [json.loads(path.read_text(encoding="utf-8")) for path in args.capture]
+                    captures = [load_snapshot(path) for path in args.capture]
                     limits = batch.Limits(known=args.known, new=args.new)
                     report = batch.build_batch(db, recipe, captures, limits,
                                                explicit_max_lists=args.max_lists_per_recording)
@@ -190,7 +191,8 @@ def main(argv: list[str] | None = None) -> int:
                         "max_lists_per_recording": report["limits"]["max_lists"],
                         "playlists": {
                             name: {field: row[field] for field in ("known", "discoveries", "missing_known",
-                                                                  "missing_discoveries", "fit_ratio")}
+                                                                  "missing_discoveries", "fit_ratio",
+                                                                  "independent_status", "album_coverage")}
                             for name, row in report["playlists"].items()
                         },
                         "repeated_recordings": len(report["repeated"]),

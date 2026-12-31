@@ -90,7 +90,7 @@ Prepara una receta JSON con `references` y `styles`. Cada referencia lleva `titl
 
 `capture-discovery` consulta los catálogos y guarda los resultados de los tres tamaños de búsqueda por referencia. `pilot` compara las estrategias sin conexión sobre la misma captura y la misma entrega del historial. El presupuesto es un máximo de consultas de **radio por estrategia**. El costo de preparar la captura, incluidos los reintentos y las fichas de metadatos, se informa aparte.
 
-Las conocidas se ordenan por recencia ponderada y requieren escuchas de al menos 30 s en tres días distintos. Las nuevas requieren ausencia de una coincidencia conocida o dudosa en el historial y alguna etiqueta compatible con la receta. Por defecto basta una etiqueta de artista. Con `--min-style-scope release_group` se exige evidencia de grabación o grupo de lanzamiento. El informe guarda los cupos logrados, las reservas, el resultado de cada ronda y la lista propuesta. La disponibilidad de las pistas queda pendiente de verificar en el servicio de destino.
+Las conocidas se ordenan por recencia ponderada y requieren escuchas de al menos 30 s en tres días distintos. El perfil, el piloto y los lotes agrupan las escuchas y aplican el corte de la misma forma, con días UTC. Las nuevas requieren ausencia de una coincidencia conocida o dudosa en el historial y alguna etiqueta compatible con la receta. Por defecto basta una etiqueta de artista. Con `--min-style-scope release_group` se exige evidencia de grabación o grupo de lanzamiento. El informe guarda los cupos logrados, las reservas, el resultado de cada ronda y la lista propuesta. La disponibilidad de las pistas queda pendiente de verificar en el servicio de destino.
 
 ## Armar varias playlists en conjunto
 
@@ -113,9 +113,11 @@ Cuando dejas la política de repetición en automático, `garden batch` usa el t
 
 Una preferencia explícita prevalece sobre el tamaño. Usa `--max-lists-per-recording 1` para exigir exclusividad o `--max-lists-per-recording 2` para permitir repeticiones. También puedes indicarlo en `limits.max_lists_per_recording` en la receta JSON. El argumento de la CLI tiene prioridad si se proporcionan ambos. Las apariciones repetidas requieren un encaje de al menos 4 de 5 en cada lista y reciben una penalización de medio punto.
 
-Para activar CP-SAT, instala el extra opcional con `.venv/bin/python -m pip install -e '.[solver]'`. En modo exclusivo puede usarse también para un lote grande por petición explícita. Si el solver falta o no entrega una solución al menos tan buena en tres segundos, se conserva la solución heurística con los mismos límites.
+En `limits` puedes fijar `max_tracks_per_artist_per_list`, `max_tracks_per_album_per_list`, `max_tracks_per_artist_in_batch` y `max_lists_per_recording` con enteros positivos. Los campos desconocidos se informan como error. El tope de álbum usa el MBID del lanzamiento cuando está disponible. Si falta el MBID, se agrupa por título y artista del álbum normalizados, usando el crédito de la pista como aproximación si falta el del álbum. El informe cuenta las pistas sin datos para comprobar el tope.
 
-El informe local incluye las canciones, la política y el asignador efectivos, los cupos sin cubrir, las repeticiones y el puntaje de cada playlist frente a su propia selección independiente. El puntaje se calcula con los valores editoriales de la receta. La disponibilidad en el servicio de destino queda pendiente de verificar.
+Para activar CP-SAT, instala el extra opcional con `.venv/bin/python -m pip install -e '.[solver]'`. El solver optimiza las referencias independientes y puede asignar un lote exclusivo según la política de la tabla. Cada resolución tiene un presupuesto de tres segundos. Si el solver falta o se agota el tiempo, se conserva la mejor asignación encontrada. El informe registra en `independent_status` si la referencia individual es óptima o si el puntaje es una estimación.
+
+El informe local incluye las canciones, la política y el asignador efectivos, los cupos sin cubrir, las repeticiones y el puntaje de cada playlist frente a su selección independiente. Los descubrimientos se cotejan con todo el grupo de identificadores vinculados antes de ocupar un cupo. La disponibilidad en el servicio de destino queda pendiente de verificar.
 
 ## Pruebas sintéticas
 
