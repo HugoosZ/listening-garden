@@ -1,6 +1,31 @@
 # Listening Garden
 
-Importa tu historial extendido de Spotify y genera una lista local de favoritas olvidadas. La selección combina recurrencia en la época solicitada, tiempo desde la última escucha y actividad reciente del artista.
+## Qué es Listening Garden
+
+Listening Garden es una herramienta local para crear playlists a partir de tu historial de escucha. Cargas tu historial una vez y reutilizas el perfil para distintos pedidos. Tú eliges la proporción de canciones conocidas y descubrimientos.
+
+> Quiero 30 canciones de R&B y pop para manejar de noche. Que 24 sean de mi historial y 6 sean descubrimientos.
+
+Listening Garden distingue entre una canción que repetiste diez veces en una tarde y otra a la que volviste durante diez días. Para encontrar tus favoritas actuales, da más peso a los días recientes. Para recuperar las olvidadas, busca canciones que escuchabas con frecuencia en una época y que llevan tiempo fuera de tu rotación. Para explorar música nueva, parte de canciones de referencia, consulta MusicBrainz y ListenBrainz y aparta las coincidencias dudosas con tu historial.
+
+### Cómo obtener tu historial
+
+Listening Garden está pensado para Spotify y Apple Music. Puedes solicitar el historial de cada servicio por separado. Si usas ambos, pide las dos exportaciones para cubrir las escuchas de cada plataforma. Inicia sesión en cada portal con la cuenta que usas para escuchar música.
+
+- **Spotify** · En [Privacidad de la cuenta](https://www.spotify.com/account/privacy/), busca la opción de descarga de datos y solicita el **historial de reproducción ampliado**. Cuando recibas el ZIP, descomprímelo y usa la carpeta que contiene los archivos `Streaming_History_*.json`. [Qué incluye la exportación de Spotify](https://support.spotify.com/es/article/understanding-your-data/)
+- **Apple Music** · En [Datos y privacidad de Apple](https://privacy.apple.com/), solicita una copia de tus datos y selecciona la categoría que incluye la actividad de Apple Music. La disponibilidad depende de tu región. [Cómo solicitar una copia a Apple](https://support.apple.com/es-es/102208)
+
+**Compatibilidad actual.** Ya puedes [importar el historial de Spotify](#preparar-el-historial). Si usas Apple Music, conserva su exportación por separado. La importación de Apple Music y la combinación de ambos historiales están previstas en el [hito 8](ROADMAP.md#9-plan-de-implementación-y-criterios-de-cierre).
+
+### Qué puedes hacer hoy
+
+- [Recuperar favoritas olvidadas](#recuperar-favoritas-olvidadas) de una época concreta entre artistas que todavía escuchas.
+- [Explorar descubrimientos](#buscar-descubrimientos-a-partir-de-una-canción) a partir de una canción que te gusta.
+- [Armar varias playlists en conjunto](#armar-varias-playlists-en-conjunto) con una receta JSON. Puedes fijar cuántas canciones nuevas quieres y limitar las repeticiones por artista, álbum y canción.
+
+El resultado es un archivo JSON local con las canciones, el motivo de cada elección y los cupos que quedaron libres. Tu historial se procesa en tu equipo. Al buscar descubrimientos, se envían a los catálogos externos los datos de las referencias necesarias para la consulta.
+
+La creación de listas por conversación y la reanudación entre chats están en desarrollo. La publicación en servicios de música figura en la [hoja de ruta](ROADMAP.md).
 
 ## Instalar
 
